@@ -16,8 +16,8 @@ using DapperData = Pug.Schedula.Data.SQLite.DapperData;
 
 namespace Pug.Schedula.Tests;
 
-// The scheduler host's DI for stage 3: the administration facade AddScheduling registers, the opt-in
-// retention AddScheduleRetention registers, and the opt-in schema release check
+// The scheduler host's DI for stage 3: the administration facade and the time zone check AddScheduling
+// registers, the opt-in retention AddScheduleRetention registers, and the opt-in schema release check
 // AddScheduleStoreSchemaValidation registers (Pug.Schedula.Data.Dapper.SchemaValidation).
 public class SchedulingRegistrationTests
 {
@@ -62,9 +62,23 @@ public class SchedulingRegistrationTests
 
 		Assert.IsType<SchedulingAdministration>( provider.GetRequiredService<ISchedulingAdministration>() );
 
-		// Retention and the schema release check are opt-in.
+		// Retention and the schema release check are opt-in: the time zone check is the one hosted service.
 		Assert.Null( provider.GetService<IScheduleRetention>() );
-		Assert.Empty( provider.GetServices<IHostedService>() );
+		Assert.IsType<TimeZoneSupportCheckService>( Assert.Single( provider.GetServices<IHostedService>() ) );
+	}
+
+	// The time zone check is registered once however often AddScheduling is called.
+	[Fact]
+	public void AddSchedulingCalledTwiceRegistersOneTimeZoneCheck()
+	{
+		ServiceCollection services = HostServices();
+
+		services.AddScheduling( new SequentialIdGenerator( "schedule" ) );
+		services.AddScheduling( new SequentialIdGenerator( "schedule" ) );
+
+		using ServiceProvider provider = services.BuildServiceProvider();
+
+		Assert.IsType<TimeZoneSupportCheckService>( Assert.Single( provider.GetServices<IHostedService>() ) );
 	}
 
 	// The schema release check is registered once however often it is added, as the host would otherwise

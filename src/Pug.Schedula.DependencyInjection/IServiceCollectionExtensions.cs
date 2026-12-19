@@ -28,6 +28,11 @@ namespace Pug.Schedula.DependencyInjection
 		/// coordinator hosts judging leases by their own clocks would let clock skew put back live
 		/// claims.
 		/// </para>
+		/// <para>
+		/// It also registers <see cref="TimeZoneSupportCheckService"/>, a hosted service that fails the host's
+		/// start, before any hosted service starts, when the host cannot resolve IANA time zone names, which
+		/// every recurrence uses. Calling this more than once registers the check once.
+		/// </para>
 		/// </summary>
 		public static IServiceCollection AddScheduling( this IServiceCollection serviceCollection,
 														IdentifierGenerator identifierGenerator,
@@ -75,6 +80,11 @@ namespace Pug.Schedula.DependencyInjection
 							provider.GetRequiredService<ILogger<ExecutionCoordinator>>()
 						)
 				);
+
+			// Every scheduler and coordinator host needs IANA time zone names, so the check is not opt-in.
+			// AddHostedService adds it once, however often this is called: it adds a hosted service only
+			// when none of the same implementation type is registered.
+			serviceCollection.AddHostedService<TimeZoneSupportCheckService>();
 
 			return serviceCollection;
 		}
