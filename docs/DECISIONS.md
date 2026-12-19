@@ -2194,6 +2194,20 @@ release mode and writes the SQL files for database administrators, so a failure 
 branch, and it publishes nothing. A pre-release builds without release mode and succeeds whether or not
 plans are unreleased, so a database migrated by a pre-release carrying an unreleased plan is disposable.
 
+**Amended (0.1.0 release; user decision):** pre-releases build in release mode and ship the SQL files for
+database administrators, superseding the last sentence of the amendment above and "A pre-release tag and a
+dry run build without the switch" in "The schema in a release". The `identify` stage outputs
+`schema_release=true` for every tag, so a pre-release tag's run tests and packs `X.Y.Z-pre.<stamp>` with
+`-SchemaRelease`: it fails while any plan is unreleased, as the release does, so a pre-release tag goes on
+the release branch after the release commit, and no pre-release package carries an unreleased plan. Its
+draft GitHub release attaches the SQL files, named after the pre-release's own version
+(`pug-schedula-<provider>-X.Y.Z-pre.<stamp>.sql`, since they belong to that package), and the `release`
+stage checks that every SQL file in `dist/` names `-Version` for a release and a pre-release alike. The
+newest schema release may be named after the `X.Y.Z` that a pre-release package is a pre-release of
+(`0.1.0` in `0.1.0-pre.<stamp>`), but not after a later one (`0.2.0`): the version guard compares `X.Y.Z`
+only, ignoring pre-release labels, as it already did, so the guard's code is unchanged and its tests now
+name these cases. A dry run is unchanged.
+
 ## D38 — Time zone support on every host (#73)
 
 Every recurrence names its time zone as an IANA identifier (D12, amended in #47), which the scheduler

@@ -28,15 +28,17 @@ Without Docker, `--filter "Category!=Postgres"` runs the rest.
 - **`build/build.ps1`** holds every step; the workflows only call it. Stages: `identify` (a ref's version,
   release flags and tag; a tag's `X.Y.Z` = `<Version>`, its commit on `origin/main` (a pre-release tag's: on `origin/release/X.Y.Z` or `origin/main`), `NUGET_USER` set, its
   GitHub release not published; a pre-release tag's `X.Y.Z` not released and its commit with no
-  pre-release on nuget.org yet), `test` (the gate in Release, built at the version to be packed; records
+  pre-release on nuget.org yet; every tag outputs `schema_release=true`), `test` (the gate in Release, built at the version to be packed; records
   `artifacts/build.json`; uncommitted changes fail it on GitHub Actions, warn locally), `pack`
   (`dotnet pack --no-build` of that build; refuses another version, `-SchemaRelease` mode or commit, and
   checks every packed assembly's informational version), `schema-files` (the SQL files for database
-  administrators, release builds only, via the non-packable `build/Pug.Schedula.SchemaFiles`),
+  administrators, named after the tested version (a pre-release's `X.Y.Z-pre.<stamp>` included), release
+  builds only, via the non-packable `build/Pug.Schedula.SchemaFiles`),
   `release-markers` (a new schema release's marker files, through the same tool; run by hand in the
   release commit, by no workflow), `checksums`, `push` (nuget.org takes only `X.Y.Z` and `X.Y.Z-pre.<stamp>`, and fails for a pre-release
   of a released `X.Y.Z`; other feeds skip that with a warning), `release` (a draft GitHub release, after
-  checking `dist/` against `-Version` and `-Tag`; `-DryRun` prints). Version arguments, shared by
+  checking `dist/` against `-Version` and `-Tag`, the SQL files included, which every tag attaches;
+  `-DryRun` prints). Version arguments, shared by
   `test` and `pack`: `-Version`, `-PreviewSuffix`, or none (`<Version>-dev.<stamp>`, which `pack` reads
   from the record).
 - **Workflows:** `ci.yml` (every branch push; previews `<Version>-preview.<run>` from `develop` to GitHub
@@ -44,9 +46,11 @@ Without Docker, `--filter "Category!=Postgres"` runs the rest.
   run is a dry run) both call `build.yml`, the one job that tests and packs; nuget.org through trusted
   publishing in the `release` environment (protected by required reviewers and a tag-only deployment
   rule, the gate, since the trusted publishing policy ignores the ref), then a draft GitHub release. A
-  release tag builds with `-SchemaRelease` (unreleased plans and a schema release newer than the version
-  refused, SQL files attached), and so does a dry run that asks for it (the `schema-release` input), which
-  then builds `<Version>` itself and publishes nothing; a pre-release tag, CI and other dry runs do not.
+  release tag and a pre-release tag build with `-SchemaRelease` (unreleased plans and a schema release
+  newer than the version's `X.Y.Z` refused, the pre-release label ignored; SQL files attached; so a
+  pre-release tag goes after the release commit), and so does a dry run that asks for it (the
+  `schema-release` input), which then builds `<Version>` itself and publishes nothing; CI and other dry
+  runs do not.
   A failed release run is finished with "Re-run failed jobs".
 - **Release branches** (`RELEASING.md`, D37 amended for the 0.1.0 release): a release is prepared on
   `release/X.Y.Z`, cut from `develop` (no issue): the release commit (`<Version>`, the schema release,
@@ -245,7 +249,8 @@ Without Docker, `--filter "Category!=Postgres"` runs the rest.
   release: a schema change is a new plan, and an existing database is migrated forward, never dropped
   and recreated. A release build (`dotnet test
   -p:SchemaRelease=true`) fails while any plan is unreleased or the newest schema release is named after a
-  version newer than the provider assembly's (D37), as does `dotnet pack -p:SchemaRelease=true`
+  version newer than the provider assembly's `X.Y.Z` (its pre-release label ignored, so `0.1.0` passes in
+  `0.1.0-pre.<stamp>`; D37), as does `dotnet pack -p:SchemaRelease=true`
   of a provider while a step is missing from its lock (`src/SchemaReleaseGuard.targets`). Every build's
   manifest validation refuses release names that do not ascend in semantic versioning's precedence
   (D37). Both providers list the same plans and

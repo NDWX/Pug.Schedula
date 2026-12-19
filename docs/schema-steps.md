@@ -205,8 +205,10 @@ after a build without the property).
 newest schema release (`SchemaManifest.CurrentRelease`) is named after a version newer than the version
 the provider assembly was built at (its informational version, which is the package version): a release
 named `0.2.0` in a `0.1.0` package is a mistyped name. The comparison is of `X.Y.Z`, numerically, ignoring
-pre-release labels and build metadata; it is unit-tested on every run. An older newest release is
-correct: a package version that changes no schema ships the last schema release.
+pre-release labels and build metadata; it is unit-tested on every run. A pre-release package of an
+`X.Y.Z` may therefore ship the schema release named `X.Y.Z` (`0.1.0` in `0.1.0-pre.<stamp>`), which is
+the release it is a pre-release of, but not a later one (`0.2.0` in `0.1.0-pre.<stamp>`). An older newest
+release is correct: a package version that changes no schema ships the last schema release.
 
 **The release pack.** `dotnet pack -p:SchemaRelease=true` of either provider package fails while the
 provider embeds a schema step that its `Schema/schema.lock` does not list, naming those steps. The check
@@ -221,15 +223,15 @@ not checked: each depends on its provider's package.
 
 **Which builds are release builds.** The release workflow (`RELEASING.md`) runs `build/build.ps1` with
 `-SchemaRelease`, which passes `-p:SchemaRelease=true` to the build, the tests and the pack, for every
-release tag (`schedula-v<X.Y.Z>`), and for a dry run of the workflow that asks for it (its
-`schema-release` input), which then builds `<Version>` itself, as the tag will, and publishes nothing: it
-checks a release commit merged into `main` before the commit is tagged. Locally, `pwsh build/build.ps1
--Stage test -SchemaRelease` does the same. The build script builds the tests and the packages once, in
-that mode, so the tests' mode and the pack's always agree. A pre-release tag (`schedula-pre-v<X.Y.Z>`),
-continuous integration and any other dry run build without it: unreleased plans are allowed in a
-pre-release, and its GitHub release attaches no SQL file. A database migrated by a pre-release that
-carries an unreleased plan is disposable, like a development database: the plan may still be edited
-before the release, and the migration journal would not run the edited form.
+release tag (`schedula-v<X.Y.Z>`) and every pre-release tag (`schedula-pre-v<X.Y.Z>`), and for a dry run
+of the workflow that asks for it (its `schema-release` input), which then builds `<Version>` itself, as
+the tag will, and publishes nothing: it checks a release commit on the release branch before the branch
+is merged into `main` and tagged. Locally, `pwsh build/build.ps1 -Stage test -SchemaRelease` does the
+same. The build script builds the tests and the packages once, in that mode, so the tests' mode and the
+pack's always agree. Continuous integration and any other dry run build without it. A pre-release
+therefore fails while any plan is unreleased, as the release does, so its tag goes on the release
+branch after the release commit; it never ships an unreleased plan, and its GitHub release attaches the
+SQL files for database administrators, named after the pre-release's version.
 
 **The releases' order.** In every build, not only a release build, the manifest refuses a release whose
 name is not a later version than the release before it, in semantic versioning's precedence (`0.2.0-beta.2`
@@ -237,11 +239,13 @@ before `0.2.0-beta.11` before `0.2.0`): releases are listed in the order they sh
 later package version, so a release named `0.1.5` after `0.2.0` is a mistyped name. The version guard
 above cannot see that mistake, since `0.1.5` is not newer than the package.
 
-**The SQL files of a release.** A release's GitHub release attaches, for each provider, the files for
-database administrators that `build/Pug.Schedula.SchemaFiles` renders from the tested build
-(`build/build.ps1 -Stage schema-files`): `pug-schedula-<provider>-<version>.sql`, `Render( null )`, for a
-new database, and `pug-schedula-<provider>-<release>-to-<version>.sql`, `Render( release )`, for each
-schema release before the newest. See "Applying the schema" below for how they are run.
+**The SQL files of a release.** The GitHub release of a release or of a pre-release attaches, for each
+provider, the files for database administrators that `build/Pug.Schedula.SchemaFiles` renders from the
+tested build (`build/build.ps1 -Stage schema-files`): `pug-schedula-<provider>-<version>.sql`,
+`Render( null )`, for a new database, and `pug-schedula-<provider>-<release>-to-<version>.sql`,
+`Render( release )`, for each schema release before the newest. `<version>` is the package version
+being published: `X.Y.Z` for a release, `X.Y.Z-pre.<stamp>` for a pre-release (such as
+`pug-schedula-postgres-0.1.0-pre.202612190600.sql`). See "Applying the schema" below for how they are run.
 
 ## After the first release: the freeze
 

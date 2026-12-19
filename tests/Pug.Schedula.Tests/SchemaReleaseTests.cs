@@ -92,7 +92,10 @@ public class SchemaReleaseTests
 
 	// Whether the schema release's version is newer than the package version, comparing their X.Y.Z
 	// numerically (0.10.0 is newer than 0.9.0) and ignoring the pre-release label and build metadata of
-	// either, so a release named 0.1.0 is not newer than the package 0.1.0-dev.202612110600+<commit>.
+	// either, so a release named 0.1.0 is not newer than the package 0.1.0-dev.202612110600+<commit>, nor
+	// than the pre-release package 0.1.0-pre.202612190600 that a pre-release tag builds in release mode
+	// (D37, amended for the 0.1.0 release). Semantic versioning's precedence would rank 0.1.0 above
+	// 0.1.0-pre.<stamp> and refuse it; this comparison deliberately does not.
 	internal static bool IsNewerThan( string release, string packageVersion ) => CoreVersion( release ) > CoreVersion( packageVersion );
 
 	// X.Y.Z of a semantic version: the part before any '-' (pre-release label) or '+' (build metadata).
@@ -108,8 +111,14 @@ public class SchemaReleaseTests
 		return parsed;
 	}
 
-	// The comparison is proved here on every run, since the release-build test is skipped outside one.
+	// The comparison is proved here on every run, since the release-build test is skipped outside one. A
+	// pre-release tag builds in release mode too, so a pre-release package of an X.Y.Z may ship the schema
+	// release named X.Y.Z, the release it is a pre-release of, but not a later one.
 	[Theory]
+	[InlineData( "0.1.0", "0.1.0-pre.1", false )]
+	[InlineData( "0.0.9", "0.1.0-pre.1", false )]
+	[InlineData( "0.2.0", "0.1.0-pre.1", true )]
+	[InlineData( "0.1.1", "0.1.0-pre.1", true )]
 	[InlineData( "0.2.0", "0.1.0", true )]
 	[InlineData( "0.1.0", "0.1.0", false )]
 	[InlineData( "0.1.0", "0.2.0", false )]

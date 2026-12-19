@@ -8,8 +8,9 @@ then:
 
 1. checks the tag (its version, its commit, its GitHub release and the publishing settings) before it
    builds anything;
-2. runs the tested build: the completion gate at the release's version, then the pack of that very
-   build, plus, for a release, the SQL files for database administrators;
+2. runs the tested build, in release mode for a release and a pre-release alike: the completion gate at
+   the version being published, then the pack of that very build, plus the SQL files for database
+   administrators;
 3. pushes the packages to nuget.org, once a reviewer approves the job in the `release` environment;
 4. attaches the packages and files to a **draft** GitHub release, which you publish yourself.
 
@@ -39,7 +40,7 @@ Packages (see [Preview packages](#preview-packages)). A push to any other branch
 | Tag | Builds | Publishes |
 |---|---|---|
 | `schedula-v1.2.3` | version `1.2.3`, as a release (`-SchemaRelease`) | nuget.org, then a draft GitHub release with the SQL files for database administrators |
-| `schedula-pre-v1.2.3` | version `1.2.3-pre.<yyyyMMddHHmm>` (UTC build time) | nuget.org (as a pre-release), then a draft GitHub release marked *pre-release*, without SQL files |
+| `schedula-pre-v1.2.3` | version `1.2.3-pre.<yyyyMMddHHmm>` (UTC build time), as a release (`-SchemaRelease`) | nuget.org (as a pre-release), then a draft GitHub release marked *pre-release*, with the SQL files for database administrators |
 
 - **Version check.** The tag's `X.Y.Z` must equal `<Version>`, or the workflow fails before it builds
   anything. `<Version>` is set in the release commit (below); tag that commit.
@@ -106,20 +107,27 @@ packages hold the very assemblies the tests ran:
 
 ## The schema in a release
 
-A release tag builds, tests and packs with `-SchemaRelease` (`-p:SchemaRelease=true`):
+A release tag and a pre-release tag both build, test and pack with `-SchemaRelease`
+(`-p:SchemaRelease=true`):
 
 - `SchemaReleaseTests` fails while any schema plan is unreleased, and when either provider's newest
-  schema release is named after a version newer than the packages' `X.Y.Z` (a mistyped release name);
+  schema release is named after a version newer than the packages' `X.Y.Z` (a mistyped release name).
+  The packages' pre-release label is ignored in that comparison, so a pre-release `0.1.0-pre.<stamp>`
+  may ship the schema release `0.1.0`, but not `0.2.0`;
 - the pack of each provider fails while it embeds a schema step that its `Schema/schema.lock` does not
   list (`src/SchemaReleaseGuard.targets`);
-- the schema-files stage writes the SQL files for database administrators into the release.
+- the schema-files stage writes the SQL files for database administrators into the release, named after
+  the version being published (a pre-release's files after its `X.Y.Z-pre.<stamp>`).
 
-A pre-release tag builds without `-SchemaRelease`: it carries no SQL files for database administrators,
-and it succeeds whether or not schema plans are unreleased (only `SchemaLockTests` applies: the released
-steps must match `Schema/schema.lock`). A database migrated by a pre-release that carries an unreleased
-plan is disposable, like a development database: the plan may still be edited before the release, and the
-migration journal would not run the edited form. A dry run builds without it too, unless asked to build as a release (see
-[Dry run](#dry-run)).
+A pre-release therefore fails while any schema plan is unreleased, exactly as the release would: tag the
+release branch with `schedula-pre-vX.Y.Z` only after its release commit (see
+[Releasing a version, step by step](#releasing-a-version-step-by-step)), never on a commit before it.
+No pre-release package carries an unreleased plan: every step it applies is listed in
+`Schema/schema.lock`, whose released steps never change, so a database it migrated is never recreated,
+only migrated forward.
+
+Continuous integration builds without `-SchemaRelease`, and so does a dry run unless it is asked to build
+as a release (see [Dry run](#dry-run)).
 
 The manifest itself refuses, in every build, schema release names that are not later versions than the
 release before them, so a release commit that names its schema release `0.1.5` after a `0.2.0` fails
@@ -160,7 +168,9 @@ merging into `develop` without changing what the release ships. The release bran
    release-only checks and writes the SQL files for database administrators, and publishes nothing. A
    failure is fixed on the release branch, and the dry run is repeated.
    Optionally, tag the release branch `schedula-pre-vX.Y.Z` to publish a pre-release from it (see
-   [Tags](#tags)).
+   [Tags](#tags)). A pre-release builds in release mode, as the release does, so tag a commit at or
+   after the release commit: on a commit with an unreleased schema plan its run fails before it
+   publishes anything.
 4. **Merge the release branch into `main`** through a pull request from `release/X.Y.Z` into `main`.
 5. **Publish the release from `main`:**
    1. Optionally, a dry run on `main` with *build as a release* ticked, to confirm the merge changed
@@ -203,11 +213,12 @@ own version: never push them by hand; the tag's run builds and publishes its own
 
 - One `.nupkg` and one `.snupkg` for each packable project of `Pug.Schedula.slnx` (every project under
   `src`), all at the release's version, each depending on the others at that exact version.
-- For a release (not a pre-release), the SQL files for database administrators, for each provider
-  (`postgres`, `sqlite`):
-  - `pug-schedula-<provider>-X.Y.Z.sql`: the schema of every schema release, for a new database;
-  - `pug-schedula-<provider>-<release>-to-X.Y.Z.sql`, one per earlier schema release: the upgrade of a
-    database at that release to the one the packages of `X.Y.Z` need.
+- The SQL files for database administrators, for each provider (`postgres`, `sqlite`), named after the
+  version being published (`X.Y.Z` for a release, `X.Y.Z-pre.<stamp>` for a pre-release, such as
+  `pug-schedula-postgres-0.1.0-pre.202612190600.sql`):
+  - `pug-schedula-<provider>-<version>.sql`: the schema of every schema release, for a new database;
+  - `pug-schedula-<provider>-<release>-to-<version>.sql`, one per earlier schema release: the upgrade of a
+    database at that release to the one the packages of `<version>` need.
 
   A version that changes no schema has no schema release of its own; its files end at the newest earlier
   schema release, which is the one its packages need. How to run them: `docs/schema-steps.md`, "Applying
@@ -254,8 +265,9 @@ pwsh build/build.ps1 -Stage release -Tag schedula-pre-v0.1.0 -Version 0.1.0-pre.
   `-DryRun` prints their commands instead of running them. `push` to nuget.org, its default `-Source`,
   takes only `X.Y.Z` and `X.Y.Z-pre.<stamp>`, and refuses a development or preview build, or a
   pre-release of an `X.Y.Z` already released there; push those to another feed with `-Source`.
-- `release` checks that every package in `dist/` is at `-Version`, and that `-Version` and `-Prerelease`
-  are what `-Tag` builds.
+- `release` checks that every package in `dist/` is at `-Version`, that `-Version` and `-Prerelease`
+  are what `-Tag` builds, and that `dist/` holds the SQL files for database administrators, each named
+  after `-Version`, with the file for a new database of each provider.
 - `release-markers` writes, in both provider projects' source folders, the marker files of every schema
   release that lacks them, and never overwrites a file; no workflow runs it. It builds
   `build/Pug.Schedula.SchemaFiles` in the Debug configuration, so it never touches the Release build

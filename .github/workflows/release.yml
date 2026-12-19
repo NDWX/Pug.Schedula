@@ -3,8 +3,9 @@ name: Release
 # schedula-v<X.Y.Z>      release X.Y.Z: built as a release (-SchemaRelease), packages pushed to
 #                          nuget.org, then a draft GitHub release with the packages and the SQL files
 #                          for database administrators
-# schedula-pre-v<X.Y.Z>  pre-release X.Y.Z-pre.<UTC stamp>: the same, without -SchemaRelease and the
-#                          SQL files, the draft marked pre-release
+# schedula-pre-v<X.Y.Z>  pre-release X.Y.Z-pre.<UTC stamp>: the same, also built as a release
+#                          (-SchemaRelease, so it fails while a schema plan is unreleased) and with the
+#                          SQL files named after its version, the draft marked pre-release
 # workflow_dispatch        dry run: tests and packs <Version>-dev.<stamp>, keeps the packages as a
 #                          workflow artifact, publishes nothing (even when dispatched from a tag); with
 #                          the schema-release input it builds <Version> itself as a release tag would,
@@ -66,7 +67,8 @@ jobs:
         run: ./build/build.ps1 -Stage identify -Ref $env:REF -SchemaRelease:($env:SCHEMA_RELEASE -eq 'true')
 
   # The tested build at the identified version: the gate, then the pack of that very build, plus the SQL
-  # files for a release. The jobs below publish this artifact and nothing else.
+  # files for database administrators of a release-mode build (every tag, and a dry run that asks for it).
+  # The jobs below publish this artifact and nothing else.
   build:
     needs: identify
     uses: ./.github/workflows/build.yml
@@ -109,7 +111,8 @@ jobs:
           NUGET_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
         run: ./build/build.ps1 -Stage push
 
-  # A draft GitHub release for the tag, holding the packages, the SQL files of a release and SHA256SUMS.
+  # A draft GitHub release for the tag, holding the packages, the SQL files for database administrators
+  # (a release's and a pre-release's alike) and SHA256SUMS.
   # It stays a draft: the maintainer reads it and publishes it by hand.
   release:
     if: github.event_name == 'push' && needs.identify.outputs.release == 'true'

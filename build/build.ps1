@@ -18,9 +18,10 @@
 # X.Y.Z-pre.<UTC stamp>, and any other ref (a dry run, a local run) builds <Version>-dev.<UTC stamp> and
 # releases nothing. A tag's X.Y.Z must equal <Version>, its GitHub release must not be published yet, and
 # its commit must be on the main branch of the remote 'origin' (a release tag), or on the release branch
-# release/X.Y.Z or on main (a pre-release tag). Only a release tag builds with
-# -SchemaRelease, unless -SchemaRelease asks a dry run to, which then builds <Version> itself, as the
-# release tag would (it still publishes nothing).
+# release/X.Y.Z or on main (a pre-release tag). Every tag, release or pre-release, builds with
+# -SchemaRelease, so a pre-release meets the release's schema checks and ships the SQL files for database
+# administrators too. Any other ref builds without it, unless -SchemaRelease asks a dry run to, which then
+# builds <Version> itself, as the release tag would (it still publishes nothing).
 #
 # The test stage runs the completion gate of CLAUDE.md in the Release configuration, built at the full
 # version that the pack stage will pack: the packages hold the very assemblies the tests ran ("built
@@ -42,8 +43,10 @@
 # carries that version and commit, which a rebuild after the tests would have changed.
 #
 # The schema-files stage writes, into dist/, the SQL files for database administrators of a release
-# build (docs/schema-steps.md, "Applying the schema"), through build/Pug.Schedula.SchemaFiles as the
-# test stage built it. Run it after pack, which empties dist/ first.
+# build (-SchemaRelease: a release or pre-release tag, or a dry run that asks for it; docs/schema-steps.md,
+# "Applying the schema"), through build/Pug.Schedula.SchemaFiles as the test stage built it, each file
+# named after the tested version (a pre-release's files after its X.Y.Z-pre.<stamp>). Run it after pack,
+# which empties dist/ first.
 #
 # The release-markers stage writes the marker files of every schema release that lacks them, in each
 # provider's Schema/releases/<release>/ folder, through build/Pug.Schedula.SchemaFiles's release-markers
@@ -63,9 +66,10 @@
 #
 # The release stage creates a draft GitHub release for -Tag holding exactly what is in dist/ (run
 # checksums first, so that SHA256SUMS is among it), through the gh CLI. It first checks that every package
-# in dist/ is at -Version, and that -Version and -Prerelease are what -Tag builds. A draft that already
-# exists is brought in line with dist/; a published release is never touched, because its assets are
-# immutable.
+# in dist/ is at -Version, that -Version and -Prerelease are what -Tag builds, and that dist/ holds the SQL
+# files for database administrators, each named after -Version, which every tag attaches. A draft that
+# already exists is brought in line with dist/; a published release is never touched, because its assets
+# are immutable.
 #
 # -DryRun prints the commands that push or release would run instead of running them. The push stage's
 # nuget.org query still runs; the release stage's listing of the existing releases is printed too, so a
@@ -73,7 +77,8 @@
 #
 # -SchemaRelease builds, tests and packs as a release does (dotnet ... -p:SchemaRelease=true): the tests
 # and the provider packages then fail while a schema plan is unreleased, and the tests fail when the
-# newest schema release is named after a version newer than the packages' (docs/schema-steps.md).
+# newest schema release is named after a version newer than the packages' X.Y.Z, their pre-release label
+# ignored, so a pre-release of 0.1.0 may ship the schema release 0.1.0 (docs/schema-steps.md).
 
 [CmdletBinding()]
 param(
@@ -302,10 +307,12 @@ function Write-StageOutputs
 }
 
 # What a ref builds. A tag decides the version, which must match <Version>; any other ref (a branch,
-# through workflow_dispatch, or a local run) builds <Version>-dev.<stamp> and releases nothing. Only a
-# release tag builds with -SchemaRelease; a dry run does when asked to, and then builds <Version> itself,
-# so that a dry run meets every check that only a stable version meets (NuGet's warning NU5104, for a
-# stable package with a pre-release dependency, would otherwise first fail the release tag's run).
+# through workflow_dispatch, or a local run) builds <Version>-dev.<stamp> and releases nothing. Every tag,
+# release or pre-release, builds with -SchemaRelease, so that a pre-release fails while a schema plan is
+# unreleased, as the release would, and ships the SQL files for database administrators; a dry run builds
+# with it when asked to, and then builds <Version> itself, so that a dry run meets every check that only a
+# stable version meets (NuGet's warning NU5104, for a stable package with a pre-release dependency, would
+# otherwise first fail the release tag's run).
 function Resolve-BuildIdentity
 {
 	param( [string] $Ref )
@@ -345,7 +352,7 @@ function Resolve-BuildIdentity
 		prerelease     = $prerelease
 		release        = $true
 		tag            = $tag
-		schema_release = -not $prerelease
+		schema_release = $true
 	}
 }
 
@@ -788,8 +795,8 @@ function Assert-PackedAssemblies
 }
 
 # Creates the draft release for -Tag from dist/, or replaces the assets of the draft a previous run
-# left. A published release is an error: its assets cannot be replaced. A release (not a pre-release)
-# attaches the SQL files for database administrators, which the schema-files stage writes.
+# left. A published release is an error: its assets cannot be replaced. Every draft, of a release or of a
+# pre-release, attaches the SQL files for database administrators, which the schema-files stage writes.
 function Publish-GitHubRelease
 {
 	if( -not $Tag )
@@ -844,25 +851,38 @@ function Publish-GitHubRelease
 		throw "$dist has no SHA256SUMS; run -Stage checksums first"
 	}
 
+	# Every tag, release or pre-release, builds in release mode (-SchemaRelease), so its draft attaches the
+	# SQL files for database administrators. The schema-files stage names each one after the version it
+	# serves: pug-schedula-<provider>-<version>.sql for a new database, and
+	# pug-schedula-<provider>-<release>-to-<version>.sql for a database at an earlier schema release. Each
+	# must name -Version, so the files cannot be those of another build, and each provider that has a file
+	# must have the file for a new database.
 	$sql = @( $files | Where-Object Extension -eq '.sql' )
 
-	if( -not $Prerelease -and -not $sql )
+	if( -not $sql )
 	{
-		throw "$dist has no SQL files for database administrators; a release attaches them (run -Stage schema-files after pack)"
+		throw "$dist has no SQL files for database administrators; a $( $tagPrerelease ? 'pre-release' : 'release' ) attaches them (run -Stage schema-files after pack)"
 	}
 
-	if( $Prerelease -and $sql )
+	$sqlName = "^pug-schedula-(?<provider>[a-z]+)-(?:.+-to-)?$( [regex]::Escape( $Version ) )\.sql$"
+	$misnamed = @( $sql | Where-Object { $_.Name -notmatch $sqlName } )
+
+	if( $misnamed )
 	{
-		throw "$dist holds SQL files for database administrators, which a pre-release does not attach: $( $sql.Name -join ', ' )"
+		throw "SQL files in $dist are not named after ${Version}: $( $misnamed.Name -join ', ' )"
+	}
+
+	$providers = @( $sql | ForEach-Object { [regex]::Match( $_.Name, $sqlName ).Groups['provider'].Value } | Sort-Object -Unique )
+	$withoutNewDatabase = @( $providers | Where-Object { $sql.Name -notcontains "pug-schedula-$_-$Version.sql" } )
+
+	if( $withoutNewDatabase )
+	{
+		throw "$dist has no SQL file for a new database of the providers $( $withoutNewDatabase -join ', ' ) (pug-schedula-<provider>-$Version.sql)"
 	}
 
 	$title = "Pug.Schedula $Version"
-	$notes = "$title. The packages are published to nuget.org; verify these copies against SHA256SUMS."
-
-	if( $sql )
-	{
-		$notes += ' The pug-schedula-<provider>-*.sql files apply the schedule store''s schema by hand, for a database that no migration tool manages: the file named after this version creates it in a new database, and each <release>-to-' + $Version + ' file upgrades a database at that schema release (docs/schema-steps.md, "Applying the schema").'
-	}
+	$notes = "$title. The packages are published to nuget.org; verify these copies against SHA256SUMS." +
+			 ' The pug-schedula-<provider>-*.sql files apply the schedule store''s schema by hand, for a database that no migration tool manages: the file named after this version creates it in a new database, and each <release>-to-' + $Version + ' file upgrades a database at that schema release (docs/schema-steps.md, "Applying the schema").'
 
 	$paths = @( $files | ForEach-Object FullName )
 
