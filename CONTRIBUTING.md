@@ -59,8 +59,11 @@ them, so before changing anything that touches the database:
   a single statement and a deploy returns no rows. No test runs the rollbacks yet.
 - **A plan that no release has shipped** may still be edited. Say so in the pull request: every
   development database that already applied its earlier form must be recreated.
-- **A released step never changes.** A fix is a new plan in a later release (see
-  [After the first release: the freeze](docs/schema-steps.md#after-the-first-release-the-freeze)).
+- **A released step never changes once its release is tagged** (`schedula-vX.Y.Z`). A fix is a new plan
+  in a later release. Until the tag, the release branch `release/X.Y.Z` may still edit the steps of the
+  schema release `X.Y.Z`, then replace that release's lines in each provider's `Schema/schema.lock` with
+  the lines `SchemaLockTests` prints (see
+  [After a release: the freeze](docs/schema-steps.md#after-a-release-the-freeze)).
 - **Releasing** a package version that changes the schema starts with a release commit on the
   release branch, which moves the unreleased plans into a release named after the version, writes the
   release's marker files (`dotnet run --project build/Pug.Schedula.SchemaFiles -- release-markers`),

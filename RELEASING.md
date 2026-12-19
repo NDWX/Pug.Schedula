@@ -123,8 +123,26 @@ A pre-release therefore fails while any schema plan is unreleased, exactly as th
 release branch with `schedula-pre-vX.Y.Z` only after its release commit (see
 [Releasing a version, step by step](#releasing-a-version-step-by-step)), never on a commit before it.
 No pre-release package carries an unreleased plan: every step it applies is listed in
-`Schema/schema.lock`, whose released steps never change, so a database it migrated is never recreated,
-only migrated forward.
+`Schema/schema.lock`.
+
+**The schema release being prepared may still change; the release tag freezes it.** Until `X.Y.Z` is
+released, its release branch may edit the steps of the schema release `X.Y.Z`, and its list of plans: a
+pre-release is a preview, and its consumers expect changes. `SchemaLockTests` tells that release by its
+name, which equals the `X.Y.Z` of the package version being built (`0.1.0` for `0.1.0`,
+`0.1.0-pre.<stamp>` and `0.1.0-dev.<stamp>` alike): an edit of it still fails the test, so an accidental
+edit is noticed, but the failure prints the release's complete lock lines, to replace its lines in each
+provider's `Schema/schema.lock` with. Every schema release of an earlier version is frozen, so on
+`develop`, once bumped to `0.2.0`, the release `0.1.0` is frozen even though it is the newest. Once the
+release tag `schedula-vX.Y.Z` exists, the schema release `X.Y.Z` has shipped: the test stage of
+`build/build.ps1` then fails whenever a line of the lock at any release tag is missing from the current
+lock or differs from it, which catches a shipped step edited together with its lock line. The workflows
+check out the whole history with its tags for that comparison.
+
+**The pre-release caveat.** A database migrated by a pre-release may miss a later edit of one of the
+release's steps: the migration journal records the steps it applied by name, so it never runs an edited
+step again, and the start-up check, which reads only the release's name, still reports the database
+current. Such a database may need recreating, or fixing by hand, before it is used with the release. The
+GitHub release of every pre-release says so in its notes.
 
 Continuous integration builds without `-SchemaRelease`, and so does a dry run unless it is asked to build
 as a release (see [Dry run](#dry-run)).
@@ -161,7 +179,12 @@ merging into `develop` without changing what the release ships. The release bran
    - Check it as the release will: `pwsh build/build.ps1 -Stage test -SchemaRelease`, which fails while a
      plan is unreleased or a lock line is missing.
 
-   Fixes found while stabilising the release also go on the release branch, not on `develop`.
+   Fixes found while stabilising the release also go on the release branch, not on `develop`. Such a
+   fix may edit the steps of the schema release `X.Y.Z` (or its plans), since that release is still
+   being prepared (see [The schema in a release](#the-schema-in-a-release)). Run the tests afterwards:
+   `SchemaLockTests` fails for each provider with "Release 'X.Y.Z' is still being prepared", the changes,
+   and the release's complete lock lines. Replace the lines of release `X.Y.Z` in each provider's
+   `Schema/schema.lock` with those lines, as printed, and run the tests again.
 3. **Dry run the release branch as a release.** Before merging, run the release workflow by hand
    (*Actions → Release → Run workflow*) on the release branch `release/X.Y.Z`, with the `schema-release`
    input ticked (see [Dry run](#dry-run)). That dry run builds `<Version>` in release mode, runs the

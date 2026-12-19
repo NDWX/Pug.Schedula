@@ -181,6 +181,8 @@ then merged back into `develop` (`RELEASING.md`, "Releasing a version, step by s
 3. Run the tests. `SchemaLockTests.TheLockHoldsExactlyTheReleasedSteps` fails for each provider with
    "Release '<version>' is not in the lock yet. Append these lines to the lock:" and the lines.
 4. Append those lines, as printed, to each provider's `Schema/schema.lock`, and run the tests again.
+   A later fix on the release branch that edits the release's steps makes the test print the release's
+   complete lines instead, which replace its lines in the lock (see "After a release: the freeze").
    A lock line is `<release> <plan>/<step> <sha256 deploy> <sha256 verify> <sha256 rollback>`: the
    lower-case SHA-256 of each script's UTF-8 text with LF line endings, for every step of the release,
    its marker step included. Blank lines and lines starting with `#` are ignored.
@@ -247,18 +249,46 @@ tested build (`build/build.ps1 -Stage schema-files`): `pug-schedula-<provider>-<
 being published: `X.Y.Z` for a release, `X.Y.Z-pre.<stamp>` for a pre-release (such as
 `pug-schedula-postgres-0.1.0-pre.202612190600.sql`). See "Applying the schema" below for how they are run.
 
-## After the first release: the freeze
+## After a release: the freeze
 
-- **A released step never changes.** `SchemaLockTests` fails when a released step's SQL no longer has
-  its locked hashes, when a released step is missing from the lock, disappeared from the manifest,
-  moved to another release or runs in another order, and when the lock holds a release the manifest
-  does not list. Never edit a locked line. A release's marker files are released steps too: never edit
-  or regenerate them, and change the `ReleaseMarker` template only for releases still to come (the
-  release-markers command never overwrites a file).
-- **A fix is a corrective plan**: a new plan in a later release, never an edit of a released step.
+- **The freeze starts when the release is tagged.** A schema release `X.Y.Z` is still being prepared
+  while its release branch `release/X.Y.Z` builds the package version `X.Y.Z` (`<Version>` in
+  `Directory.Build.props`), and its steps and its list of plans may change there: a pre-release is a
+  preview, and its consumers expect changes. It ships when the release tag `schedula-vX.Y.Z` is pushed;
+  from then on it never changes.
+- **The lock test decides by version.** `SchemaLock.Check` takes the package version being built (in
+  `SchemaLockTests`, the provider assembly's informational version). The schema release named after its
+  `X.Y.Z`, the pre-release label and build metadata ignored (`0.1.0` for `0.1.0-pre.<stamp>`), is the
+  release being prepared: a changed, added, removed or reordered step of it, or a duplicate line, still
+  fails the test, so an accidental edit is noticed, but the failure lists the changes and prints the
+  release's complete lock lines, to replace its lines in the lock with (`RELEASING.md`, step 2). A
+  release whose name carries a pre-release label is never the release being prepared. Every other
+  release is frozen: the test fails when a frozen step's SQL no longer has its locked hashes, when a
+  frozen step is missing from the lock, disappeared from the manifest, moved to another release or runs
+  in another order, and when the lock holds a release the manifest does not list (for the release being
+  prepared, the message advises removing its lines when the manifest dropped it on purpose). A step
+  moved between two releases is always refused, since one of them is frozen. So on `develop`, once
+  bumped to `0.2.0`, the release `0.1.0` is frozen even though it is the newest.
+- **The release tags are the backstop.** The test cannot tell a shipped step edited together with its
+  lock line from the release being prepared. The test stage of `build/build.ps1`, which runs in the
+  continuous integration on every push and in every release run, therefore reads each provider's
+  `Schema/schema.lock` at every release tag (`schedula-vX.Y.Z`; pre-release tags are not compared) and
+  fails when any of its lines is missing from the current lock or differs from it. With no release tag it
+  passes. The workflows check out the whole history with its tags, and the stage refuses a shallow clone.
+- **Never edit a frozen release's lock line or its steps.** A release's marker files are released steps
+  too: never edit or regenerate a frozen release's marker files, and change the `ReleaseMarker` template
+  only for releases still to come (the release-markers command never overwrites a file).
+- **A fix of a frozen release is a corrective plan**: a new plan in a later release, never an edit of a
+  frozen step.
+- **A pre-release database may miss an edit.** A database migrated by a pre-release of `X.Y.Z` never
+  runs a later edit of a step it already applied, since the migration journal records steps by name, and
+  the start-up check, which reads only the release's name, still reports it current. Such a database may
+  need recreating, or fixing by hand, before it is used with the release; each pre-release's notes say
+  so.
 - **D30's rule ended with release 0.1.0, the first.** Until then, schema changes went into the
-  unreleased plans, edited in place, and every pre-release database had to be recreated. From 0.1.0 on,
-  every schema change is a new plan, and an existing database is migrated forward, never recreated.
+  unreleased plans, edited in place, and every pre-release database had to be recreated. Once 0.1.0 is
+  tagged, every schema change is a new plan, and an existing database is migrated forward, never
+  recreated.
 - **Versioning.** A schema change bumps at least the provider package's minor version. A change that
   the old code cannot run against bumps the major version.
 - **The deployment order.** For a change that the old code cannot run against, stop every old host,

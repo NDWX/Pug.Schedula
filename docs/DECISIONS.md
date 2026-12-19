@@ -2064,6 +2064,35 @@ plans' files moved from `Schema/<plan>/` to `Schema/plans/<plan>/` (with `git mv
 so the two kinds of step have folders of their own. The 0.1.0 marker files hold exactly what the
 template wrote before, so the 0.1.0 lock lines are unchanged.
 
+**Amended (0.1.0 release; user decision): the freeze starts at the release tag.** A schema release's
+steps, and its list of plans, may change while that release is prepared on its release branch
+`release/X.Y.Z`, because a pre-release is a preview whose consumers expect changes; every schema release
+of an earlier version stays frozen. Which release may change is decided by version, not by being the
+newest: it is the schema release named after the `X.Y.Z` of the package version being built (`<Version>`,
+which the release branch builds), the pre-release label and build metadata ignored, so on `develop` once
+bumped to `0.2.0` the release `0.1.0` is frozen although it is the newest. A release whose name carries a
+pre-release label is never that release. Two checks enforce it:
+- `SchemaLock.Check( manifest, lock, packageVersion )`, run by `SchemaLockTests` with the provider
+  assembly's informational version (read as the release build's version guard reads it; both use the
+  internal `PackageVersions.Core`). A changed, added, removed or reordered step of the release being
+  prepared, or a duplicate line of it, still fails the test, so an accidental edit is noticed, but the
+  failure lists the changes and prints the release's complete lock lines, to replace its lines in the
+  lock with. Every other release fails as before (a released step never changes; a fix is a corrective
+  plan in a new release), and a step moved between two releases is always refused. When the lock holds
+  the release being prepared but the manifest dropped it, the failure advises removing its lines. An
+  unlocked release still prints the lines to append.
+- `build/build.ps1`'s test stage, against the release tags: the schema release `X.Y.Z` has shipped
+  exactly when the tag `schedula-vX.Y.Z` exists, and for every such tag each line of each provider's
+  `Schema/schema.lock` at that tag must be in the current lock unchanged. This catches a shipped step
+  edited together with its lock line, which the test cannot tell from the release being prepared.
+  Pre-release tags are not compared. `build.yml` checks out the whole history, tags included
+  (`fetch-depth: 0`), and the stage refuses a shallow clone.
+
+A database migrated by a pre-release may miss a later edit of a step, since the migration journal
+records steps by name, and the start-up check still reports it current; such a database may need
+recreating, or fixing by hand, before the release. `RELEASING.md` and each pre-release's GitHub release
+notes say so.
+
 ## D37 — Versioning and the release pipeline (#69)
 
 Before the first release (0.1.0), the packages get one source of metadata, a version scheme for 0.x and
@@ -2365,8 +2394,12 @@ Docker run `--filter "Category!=Postgres"`. The HTTP/API suites stay on SQLite.
   release's lines, the tests that stated that no release existed assert the released manifest, and the
   documentation describes the state after the first release (D36 amended); releases now use a release
   branch merged into `main` and back into `develop` (D37 amended) — **prepared, awaiting review**. From
-  0.1.0 on the schema is frozen: databases are upgraded by later releases, not recreated; only a database
-  created before 0.1.0 is recreated once.
+  the release tag `schedula-v0.1.0` on the schema release 0.1.0 is frozen: databases are upgraded by
+  later releases, not recreated; only a database created before 0.1.0 is recreated once. Until that tag,
+  the release branch may still change it: the lock test decides by the package version which release is
+  being prepared and prints its replacement lock lines, and the build script's test stage compares the
+  locks with every release tag (D36 amended: the freeze starts at the release tag) — **implemented,
+  awaiting review**.
 - **Phase 1 COMPLETE.** Carry-over: webhook dispatch (D14, superseded by D19: a webhook is now a
   handler) still deferred.
 - **Phase 2** `Pug.ReportConfigurations` (sub-phases 2a–2e, same shape as this repo).

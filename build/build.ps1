@@ -23,9 +23,12 @@
 # administrators too. Any other ref builds without it, unless -SchemaRelease asks a dry run to, which then
 # builds <Version> itself, as the release tag would (it still publishes nothing).
 #
-# The test stage runs the completion gate of CLAUDE.md in the Release configuration, built at the full
-# version that the pack stage will pack: the packages hold the very assemblies the tests ran ("built
-# once"). The version is -Version when given, <Version>-<PreviewSuffix> with -PreviewSuffix (the develop
+# The test stage first checks that every provider's Schema/schema.lock still holds, unchanged, each line
+# that a release tag (schedula-v<X.Y.Z>) shipped: SchemaLockTests lets the schema release named after the
+# version being built change while its release branch prepares it, so once that version is tagged, the
+# tag is what freezes it (docs/schema-steps.md). It then runs the completion gate of CLAUDE.md in the
+# Release configuration, built at the full version that the pack stage will pack: the packages hold the
+# very assemblies the tests ran ("built once"). The version is -Version when given, <Version>-<PreviewSuffix> with -PreviewSuffix (the develop
 # branch's previews), and <Version>-dev.<UTC stamp> otherwise, so that a build on any other branch or
 # machine can never be mistaken for the release of <Version>. The Postgres tests start PostgreSQL in
 # Testcontainers and need Docker; in a shell started before the account joined the docker group, run the
@@ -429,6 +432,97 @@ function Assert-OnAllowedBranch
 	}
 
 	throw "tag '$Tag' is on commit $commit, which is not on origin/main; release tags go on main: merge the release branch $releaseBranch into main and tag main (RELEASING.md)"
+}
+
+# The backstop of the schema freeze once a release has shipped (docs/schema-steps.md, "After a release:
+# the freeze"). SchemaLockTests lets the schema release named after the version being built change, and
+# then prints its new lock lines, because that release is still being prepared on its release branch; it
+# cannot tell an edit of a shipped step that came with its new lock line. The schema release X.Y.Z has
+# shipped exactly when its release tag schedula-vX.Y.Z exists. For every such tag, every lock line of
+# every provider's Schema/schema.lock at that tag (the lines of every release up to and including X.Y.Z)
+# must be in the working tree's lock unchanged; a line that is missing, or whose step's line differs,
+# fails the stage. Pre-release tags (schedula-pre-v) ship previews whose schema may still change, so they
+# are not compared. With no release tag, nothing has shipped and the check passes. The tags must be
+# present: the workflows check out the whole history with its tags (fetch-depth: 0), and a shallow
+# clone, whose tags cannot be relied on, fails the check.
+function Assert-ShippedSchemaLocks
+{
+	if( ( Invoke-Native -FilePath 'git' -Capture -ReadOnly -Arguments @( '-C', $script:RepoRoot, 'rev-parse', '--is-shallow-repository' ) ) -eq 'true' )
+	{
+		throw "the repository is a shallow clone, so the schema locks cannot be compared with the release tags; check it out with its whole history and tags (actions/checkout's fetch-depth: 0)"
+	}
+
+	$listing = Invoke-Native -FilePath 'git' -Capture -ReadOnly -Arguments @( '-C', $script:RepoRoot, 'tag', '--list', 'schedula-v*' )
+
+	# Only release tags in the exact form schedula-vX.Y.Z count; the pattern above also lists any tag that
+	# merely starts with schedula-v.
+	$tags = @( "$listing" -split "`n" | ForEach-Object Trim | Where-Object { $_ -match '^schedula-v\d+\.\d+\.\d+$' } )
+
+	if( -not $tags )
+	{
+		Write-Host 'no release tag (schedula-v<X.Y.Z>) exists, so no schema release has shipped; the schema locks have nothing to keep'
+		return
+	}
+
+	# A lock's lines that lock a step: blank lines and comments ('#') are not compared, so the header may
+	# change. Each line's second field is its step's identity, which tells a changed line from a missing one.
+	function Get-LockLines( [string] $Text )
+	{
+		return @( $Text -split "`n" | ForEach-Object Trim | Where-Object { $_ -and -not $_.StartsWith( '#' ) } )
+	}
+
+	$problems = [Collections.Generic.List[string]]::new()
+	$compared = 0
+
+	foreach( $tag in $tags )
+	{
+		# The locks the tag holds, wherever a provider kept one then; a provider added later has none at the
+		# tag, and a provider removed later still has to keep its lock.
+		$files = Invoke-Native -FilePath 'git' -Capture -ReadOnly -Arguments @( '-C', $script:RepoRoot, 'ls-tree', '-r', '--name-only', $tag, '--', 'src' )
+		$locks = @( "$files" -split "`n" | ForEach-Object Trim | Where-Object { $_ -match '^src/[^/]+/Schema/schema\.lock$' } )
+
+		if( -not $locks )
+		{
+			$problems.Add( "tag $tag holds no src/<project>/Schema/schema.lock, so what it shipped cannot be checked" )
+			continue
+		}
+
+		foreach( $path in $locks )
+		{
+			$shipped = Get-LockLines ( Invoke-Native -FilePath 'git' -Capture -ReadOnly -Arguments @( '-C', $script:RepoRoot, 'show', "${tag}:$path" ) )
+			$file = Join-Path $script:RepoRoot $path
+			$current = ( Test-Path -LiteralPath $file ) ? ( Get-LockLines ( Get-Content -Raw -LiteralPath $file ) ) : @()
+
+			foreach( $line in $shipped )
+			{
+				$compared++
+
+				if( $current -ccontains $line )
+				{
+					continue
+				}
+
+				$identity = ( $line -split ' ' )[1]
+				$now = @( $current | Where-Object { ( $_ -split ' ' )[1] -ceq $identity } )
+
+				if( $now )
+				{
+					$problems.Add( "$( $path ): the line of step $identity differs from the one tag $tag shipped`n      shipped: $line`n      now:     $( $now -join ' | ' )" )
+				}
+				else
+				{
+					$problems.Add( "$( $path ): the line of step $identity, which tag $tag shipped, is missing`n      shipped: $line" )
+				}
+			}
+		}
+	}
+
+	if( $problems )
+	{
+		throw "the schema locks no longer hold what the release tags shipped; a shipped step never changes, so restore the shipped lines and the steps' SQL, and make the fix a new plan in a new release (docs/schema-steps.md):`n  $( $problems -join "`n  " )"
+	}
+
+	Write-Host "the schema locks hold, unchanged, every lock line that the release tags $( $tags -join ', ' ) shipped ($compared compared)"
 }
 
 # A tag publishes to nuget.org, so the variables that publishing needs must be set before anything is
@@ -884,6 +978,15 @@ function Publish-GitHubRelease
 	$notes = "$title. The packages are published to nuget.org; verify these copies against SHA256SUMS." +
 			 ' The pug-schedula-<provider>-*.sql files apply the schedule store''s schema by hand, for a database that no migration tool manages: the file named after this version creates it in a new database, and each <release>-to-' + $Version + ' file upgrades a database at that schema release (docs/schema-steps.md, "Applying the schema").'
 
+	# A pre-release is a preview of a release still being prepared, whose schema release may still change
+	# (docs/schema-steps.md, "After a release: the freeze"). A migration journal records the steps it
+	# applied by name, so a database this pre-release migrated never runs a later edit of one of them, and
+	# the start-up check, which reads only the release's name, still reports it current.
+	if( $Prerelease )
+	{
+		$notes += " This is a pre-release: until $tagVersion is released, the steps of schema release $tagVersion may still change. A database migrated by this pre-release would not receive a later edit of a step it already ran, since the migration journal records steps by name, and the start-up check would still report it current; such a database may need recreating, or fixing by hand, before it is used with the release $tagVersion."
+	}
+
 	$paths = @( $files | ForEach-Object FullName )
 
 	# the releases API lists drafts, which a lookup by tag does not reliably find; the tag is validated
@@ -946,14 +1049,15 @@ switch( $Stage )
 		Write-StageOutputs $identity
 	}
 
-	# The completion gate (CLAUDE.md): the plugin and package versions agree, the solution builds without
-	# warnings, then the tests pass, the Postgres ones against a Testcontainers container (Docker
-	# required). The solution is built at the version the pack stage packs, and the tests run on that
+	# The completion gate (CLAUDE.md): the plugin and package versions agree, the schema locks still hold
+	# what every release tag shipped (Assert-ShippedSchemaLocks), the solution builds without warnings,
+	# then the tests pass, the Postgres ones against a Testcontainers container (Docker required). The solution is built at the version the pack stage packs, and the tests run on that
 	# build (--no-build), so the packages hold exactly what the tests ran. The record of an earlier build
 	# is removed first, so a failed build or test run leaves nothing to pack.
 	'test'
 	{
 		Assert-PluginVersion
+		Assert-ShippedSchemaLocks
 		$requested = Resolve-RequestedVersion
 		$buildVersion = $requested ? $requested : "$( Get-ProjectVersion )-dev.$( Get-BuildStamp )"
 		$commit = Get-Commit
