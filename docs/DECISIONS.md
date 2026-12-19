@@ -256,10 +256,16 @@ updated; stored schedules are not rewritten.
 **Amended (#47):** `Recurrence.TimeZone` must be an IANA identifier; `RecurrenceCalculator.Validate`
 refuses a zone whose `TimeZoneInfo` is not IANA (`HasIanaId`), so a Windows ID is a 400 at
 registration and update. The zone is resolved again at every completion, on the coordinator's host,
-and IANA IDs are what every platform's tz database knows natively; a Windows ID resolves on Linux only
-through ICU's conversion. Hosts need ICU and an up-to-date tz database (Linux: `libicu`, `tzdata`, no
-`InvariantGlobalization`); one that cannot resolve a schedule's zone fails every completion of it.
-This closes the last validated-data path of #43's failing-completion loop.
+so the stored identifier must resolve on every platform a host may run on. IANA IDs do (Linux reads
+them from its tz database files, Windows translates them to its own zones through ICU), whereas a
+Windows ID resolves on Linux only through ICU's conversion. A host that cannot resolve a schedule's
+zone fails every completion of it; what each platform needs, and the start-up check that stops a host
+without IANA support, are in D38. This closes the last validated-data path of #43's
+failing-completion loop.
+*Amended by D38 (#73):* this paragraph first said that every platform's tz database knows IANA IDs
+natively and that hosts need ICU and an up-to-date tz database (Linux: `libicu`, `tzdata`, no
+`InvariantGlobalization`). Windows knows only its own zones and translates IANA names through ICU;
+Linux needs only `tzdata`, since ICU and `InvariantGlobalization` do not affect IANA lookups there.
 
 **Amended (#53, D30):** the occurrence's trigger column is `occurrenceTrigger` (`trigger` is reserved),
 like `runTrigger`. A definition update replaces future occurrences (scheduled after now) with the
@@ -2134,6 +2140,68 @@ for 1.0, continuous integration and a release pipeline. How to release: `RELEASI
   manifest's validation checks in every build (review of PR #70): a release named `0.1.5` after `0.2.0`
   is a mistyped name that the version guard alone would let through.
 
+## D38 — Time zone support on every host (#73)
+
+Every recurrence names its time zone as an IANA identifier (D12, amended in #47), which the scheduler
+resolves at registration and the coordinator resolves again at every completion, on its own host. A host
+that could not resolve IANA names still started: it then refused every registration with 400 and failed
+every completion of the schedules already stored, so their runs never recorded. The documentation
+described the requirement for Linux only, and wrongly (D12's #47 amendment, corrected above): .NET on
+Linux reads IANA zones from the `tzdata` package's files (`/usr/share/zoneinfo`, or the directory the
+`TZDIR` environment variable names) without ICU (International Components for Unicode), and
+`InvariantGlobalization` does not affect that lookup or `TimeZoneInfo.HasIanaId` there; it only stops
+the conversion between Windows and IANA identifiers, which only a Windows identifier needs, and #47
+refuses those anyway. Windows knows only its own
+zones, and .NET translates an IANA name to one of them through ICU (`TryConvertIanaIdToWindowsId`); on
+Windows Server 2019, .NET 7 and later use the operating system's older ICU, which may not know recent
+names (`Europe/Kyiv`, 2022), and .NET 6 and older did not work there at all (dotnet/runtime#62329). These
+findings come from the .NET 10 source, a test on Linux, and a check on Server 2019 with
+PowerShell 7.6 (.NET 10), which resolved an IANA name.
+
+- **A start-up check, registered by `AddScheduling` (user decision).** `TimeZoneSupportCheckService`, a
+  public `IHostedLifecycleService` in `Pug.Schedula.Services` beside `ScheduleRetentionService`, checks in
+  `StartingAsync`, which the host runs before any hosted service's `StartAsync`, like the schema check
+  (D36): no worker, retention sweep or web server starts on a host that cannot use its schedules, not even
+  one registered before `AddScheduling`. It looks up one IANA zone (the probe zone,
+  below) with `TimeZoneInfo.TryFindSystemTimeZoneById` and fails the start with `InvalidOperationException` when the
+  zone is not found or its `HasIanaId` is false. The internal pure rule `TimeZoneSupportRules.Failure`
+  decides and writes the message, which names the platform's remedy, so the failure path is tested
+  without a host that lacks the support. `AddScheduling` registers it once, however often it is called
+  (`AddHostedService` adds one hosted service per implementation type); a host that wires its own hosted
+  services may construct it.
+- **Not opt-in, unlike the schema check (user decision).** Every scheduler and coordinator host needs
+  IANA names, whatever its store, whereas the schema check (`AddScheduleStoreSchemaValidation()`, D36)
+  applies only to hosts on the schema this library provides, which is why D36 moved it out of
+  `AddScheduling`. Worker hosts never look a zone up and do not call `AddScheduling`, so they get no
+  check.
+- **The probe zone is `America/New_York`,** a long-standing name every time zone database has known for
+  decades. A recent name (such as `Europe/Kyiv`) would also test how current the zone list is, which is
+  the host's concern rather than this framework's requirement: an outdated list still resolves the names
+  it knows, and refuses the others with 400 at registration.
+- **What each platform needs.** Linux: the `tzdata` package, with the `System.TimeZoneInfo.Invariant`
+  setting (`DOTNET_SYSTEM_TIMEZONE_INVARIANT`) off, since it leaves only UTC; `libicu` is not needed for
+  time zones. Windows: ICU enabled, so the `InvariantGlobalization`, `System.Globalization.UseNls` and
+  `System.TimeZoneInfo.Invariant` settings stay off. On Windows the daylight-saving rules come from the
+  Windows registry (kept current by Windows Update), not from ICU; ICU supplies only the translation.
+- **ICU is the host's choice, not a dependency of the Pug.Schedula packages (user decision).** App-local
+  ICU (a copy of ICU shipped with the application: the `Microsoft.ICU.ICU4C.Runtime` package and the
+  `System.Globalization.AppLocalIcu` runtime setting, both at 72.1.0.3, the package's latest version)
+  belongs to the application, not to a library. When the setting is on and the ICU files are missing,
+  the process ends ("Failed to load app-local ICU: …") with no fallback; the package has files only for
+  `win-x64`, `win-x86`, `win-arm64`, `linux-x64` and `linux-arm64`; it adds roughly 30 MB per platform;
+  and ICU changes sorting and string comparison for the whole process. A dependency would therefore stop
+  Alpine Linux and macOS hosts from starting and change every host's sorting. The documentation
+  (`README.md`, the `scheduling-host` skill) gives the two project-file lines and recommends app-local
+  ICU on Windows Server 2019, where the operating system's ICU is outdated, and on every Windows host that shares a store with other hosts, so that it knows every
+  name they accept.
+- **A convenience package deferred.** A package (for example `Pug.Schedula.Icu`) that turns app-local ICU
+  on for the application referencing it stays possible later; it is not built.
+- **Testing on Windows Server 2019 is manual.** Nothing in CI can run Server 2019: GitHub retired the
+  `windows-2019` runner image on 30 June 2025, and Windows containers need a Windows host. The check on a
+  real Server 2019 machine (directly, or in a `mcr.microsoft.com/windows/servercore:ltsc2019` container
+  there) is that a host with the check starts and, with app-local ICU, resolves a recent name such as
+  `Europe/Kyiv`.
+
 ## Verification conventions
 
 Completion gate: `dotnet build Pug.Schedula.slnx -warnaserror -m:1` clean **and**
@@ -2219,6 +2287,11 @@ Docker run `--filter "Category!=Postgres"`. The HTTP/API suites stay on SQLite.
   trusted publishing, a draft GitHub release with the SQL files for database administrators, the schema
   release version guard, and `RELEASING.md` (sub-phase C) (D37) — **implemented, awaiting review**. Next:
   the first release (0.1.0), whose release commit follows `RELEASING.md`.
+- **Time zone support on every host (#73)** — the start-up check `TimeZoneSupportCheckService`,
+  registered by `AddScheduling`, with its pure rule (sub-phase A); the requirement per platform,
+  app-local ICU for Windows hosts and the correction of D12's #47 amendment in the documentation
+  (sub-phase B) (D38) — **implemented, awaiting review**. The check on a real Windows Server 2019
+  machine is manual and has not run yet.
 - **Phase 1 COMPLETE.** Carry-over: webhook dispatch (D14, superseded by D19: a webhook is now a
   handler) still deferred.
 - **Phase 2** `Pug.ReportConfigurations` (sub-phases 2a–2e, same shape as this repo).
