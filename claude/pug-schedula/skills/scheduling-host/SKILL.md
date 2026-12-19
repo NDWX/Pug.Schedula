@@ -1,6 +1,6 @@
 ---
 name: scheduling-host
-description: Use when hosting Pug.Schedula's scheduler and execution coordinator in an application, i.e. wiring AddScheduling with SchedulerOptions and ExecutionCoordinatorOptions and an IdentifierGenerator, the SQLite or Postgres store and its schema (MigrateSchedulingSchema from the provider's DbUp package, WAL, the optional AddScheduleStoreSchemaValidation start-up check, the SQL file for database administrators), ISecurityManager and the grants (owner rule, CREATE_ON_BEHALF, claimant-qualified coordinator operations, worker management), schedulable job types and payload validators, MapSchedulingEndpoints / MapExecutionCoordinatorEndpoints / MapSchedulingAdministrationEndpoints with base paths and authorization policies and their status codes, retention of the store (AddScheduleRetention, ScheduleRetentionOptions, IScheduleRetention), the domain settings grants (GET_DOMAIN_SETTINGS, SET_DOMAIN_SETTINGS), the scheduling clock (DatabaseClock, TimeProviderClock), or choosing a topology (all-in-one, remote workers, API-only).
+description: Use when hosting Pug.Schedula's scheduler and execution coordinator in an application, i.e. wiring AddScheduling with SchedulerOptions and ExecutionCoordinatorOptions and an IdentifierGenerator, the SQLite or Postgres store and its schema (MigrateSchedulingSchema from the provider's DbUp package, WAL, the optional AddScheduleStoreSchemaValidation start-up check, the SQL file for database administrators), ISecurityManager and the grants (owner rule, CREATE_ON_BEHALF, claimant-qualified coordinator operations, worker management), schedulable job types and payload validators, MapSchedulingEndpoints / MapExecutionCoordinatorEndpoints / MapSchedulingAdministrationEndpoints with base paths and authorization policies and their status codes, retention of the store (AddScheduleRetention, ScheduleRetentionOptions, IScheduleRetention), the domain settings grants (GET_DOMAIN_SETTINGS, SET_DOMAIN_SETTINGS), the scheduling clock (DatabaseClock, TimeProviderClock), time zone support (the start-up check TimeZoneSupportCheckService, tzdata on Linux, ICU and app-local ICU on Windows), or choosing a topology (all-in-one, remote workers, API-only).
 ---
 
 # Hosting Pug.Schedula
@@ -19,7 +19,7 @@ The host supplies what the library never chooses for itself:
 
 | Package | For |
 |---|---|
-| `Pug.Schedula.DependencyInjection` | `AddScheduling`, `AddScheduleRetention`, `AddSchedulableJobType`, `AddJobPayloadValidator<T>`. Brings in `Pug.Schedula` (the facades, the clocks, `ResourceQualifiers`), `Pug.Schedula.Abstractions`, `Pug.Schedula.Models` and `Pug.Schedula.Services` (the hosted `ScheduleRetentionService`, which a host that wires its own hosted services may construct itself) |
+| `Pug.Schedula.DependencyInjection` | `AddScheduling`, `AddScheduleRetention`, `AddSchedulableJobType`, `AddJobPayloadValidator<T>`. Brings in `Pug.Schedula` (the facades, the clocks, `ResourceQualifiers`), `Pug.Schedula.Abstractions`, `Pug.Schedula.Models` and `Pug.Schedula.Services` (the hosted `ScheduleRetentionService` and `TimeZoneSupportCheckService`, which a host that wires its own hosted services may construct itself) |
 | `Pug.Schedula.Data.Postgres` or `Pug.Schedula.Data.SQLite` | The store, `DapperData` |
 | The engine's ADO.NET provider | `Npgsql`, or `Microsoft.Data.Sqlite` (the full package: the SQLite store references only `Microsoft.Data.Sqlite.Core`, so the host supplies the native bundle) |
 | `Pug.Schedula.WebApi` | `MapSchedulingEndpoints`, `MapExecutionCoordinatorEndpoints`, `MapSchedulingAdministrationEndpoints`. Skip it for in-process-only use |
@@ -105,7 +105,8 @@ sealed class GuidIdentifierGenerator : IdentifierGenerator
 
 - `IScheduler` (`Scheduler`), `ISchedulingAdministration` (`SchedulingAdministration`) and `IExecutionCoordinator` (`ExecutionCoordinator`), singletons;
 - `IJobTypeRegistry`, fed by `AddSchedulableJobType` / `AddJobPayloadValidator<T>` in either order;
-- `ISchedulingClock` as `DatabaseClock` (see "The clock").
+- `ISchedulingClock` as `DatabaseClock` (see "The clock");
+- the hosted `TimeZoneSupportCheckService`, once however often `AddScheduling` is called, which stops the host's start when it cannot resolve IANA time zone names (see "Time zones"). It is not opt-in: every scheduler and coordinator host needs those names.
 
 It needs `IApplicationData<IDataSession>`, `ISecurityManager` and logging already registered. A web or generic host registers logging itself.
 
@@ -162,7 +163,7 @@ These defaults are copied into each definition and stored with it. Every schedul
   The tables are plain-named (`schedule`, `occurrence`, `scheduleRun`, `schedulingSchema`, …): give the store its own database or Postgres schema if the names could clash. The packages are pre-release: a database created by earlier pre-release scripts must be dropped and recreated.
 - **One migration tool per database, for its whole life.** DbUp (through the adapter), Sqetch later (#67), or a database administrator by hand: none reads another's record of the steps it applied (a database migrated by hand has none), so a second tool would run every step again.
 - **By hand, for a database administrator:** `ScheduleStoreSchema.Manifest.Render( afterRelease )` (`Pug.Schedula.Data.Postgres` or `.SQLite`) writes one SQL file holding every release after `afterRelease` (every release when it is null, for a new database), each step in its own transaction. Run it with `psql -v ON_ERROR_STOP=1 -f <file>` or the `sqlite3` shell with `.bail on` (never through `ExecuteNonQuery`, which hides errors after the first statement that returns rows). Its first statement checks that the database is at `afterRelease` (or, for a new database, records no release) and stops the file otherwise, before any step. Each release's marker step is guarded the same way, so DbUp also refuses a database at an unexpected release. Before the first release it holds no step. Such a database is migrated by hand, release by release, for good; on SQLite set WAL yourself.
-- **The optional start-up check:** `AddScheduleStoreSchemaValidation()` (`Pug.Schedula.Data.Dapper.SchemaValidation`; `AddScheduling` registers none) registers a hosted service that reads the release the database's `schedulingSchema` table records, however it was migrated, before any hosted service starts (in `StartingAsync`, so no worker, retention sweep or web server starts). It fails the start with an `InvalidOperationException` whose message says what to do:
+- **The optional start-up check:** `AddScheduleStoreSchemaValidation()` (`Pug.Schedula.Data.Dapper.SchemaValidation`; `AddScheduling` does not register this check) registers a hosted service that reads the release the database's `schedulingSchema` table records, however it was migrated, before any hosted service starts (in `StartingAsync`, so no worker, retention sweep or web server starts). It fails the start with an `InvalidOperationException` whose message says what to do:
   - **behind** (an earlier release, or none recorded while the package has one): migrate the database to the release the host needs, then start;
   - **ahead** (a release the package does not know): a newer host migrated it; upgrade this host's Pug.Schedula packages;
   - **unreachable** (the connection does not open, or breaks): check the connection string and the network;
@@ -276,6 +277,25 @@ Every time the facades decide on or record is read from **`ISchedulingClock`** i
 - **A registered `TimeProvider` is ignored by the facades.** Only an `ISchedulingClock` registration changes their clock. Workers use a registered `TimeProvider` only to stamp `WorkerInfo.LastPoll`.
 - **Forward jumps:** on any clock, a forward step (an NTP correction on the database server, say) shortens every live lease by the size of the step. Workers time their claims on their own clocks with only a 0.5 s tolerance, so keep `LeaseDuration` comfortably above a renewal's round trip plus any step you expect.
 
+## Time zones
+
+A recurrence names its time zone as an IANA identifier (`Australia/Melbourne`); a Windows identifier is refused at registration and update with 400. The scheduler resolves the zone at registration, and the coordinator resolves it again at every completion, on its own host. A coordinator host that cannot resolve a schedule's zone fails every completion of that schedule, so the run never records. Every scheduler and coordinator host must therefore resolve IANA names; worker hosts never look a zone up.
+
+- **The start-up check.** `AddScheduling` registers `TimeZoneSupportCheckService` (`Pug.Schedula.Services`). In `StartingAsync`, before any hosted service's `StartAsync` (so no worker, retention sweep or web server starts), it looks up `America/New_York` with `TimeZoneInfo.TryFindSystemTimeZoneById` and fails the start with `InvalidOperationException` when that zone is not found or its `HasIanaId` is false. The message names the platform's remedy. The check tests IANA support, not how current the zone list is: a host with outdated data passes it and refuses only the names it lacks.
+- **Linux:** install the `tzdata` package. .NET reads IANA zones from its files in `/usr/share/zoneinfo` (or in the directory the `TZDIR` environment variable names), without ICU (International Components for Unicode). `InvariantGlobalization` does not affect the lookup; it only stops the conversion between Windows and IANA identifiers, which this library refuses anyway. The `System.TimeZoneInfo.Invariant` setting (`DOTNET_SYSTEM_TIMEZONE_INVARIANT`) leaves only UTC, so keep it off.
+- **Windows:** .NET translates an IANA name to a Windows zone through ICU, so ICU must be enabled: keep the `InvariantGlobalization`, `System.Globalization.UseNls` and `System.TimeZoneInfo.Invariant` settings off. The zone's daylight-saving rules still come from Windows, kept current by Windows Update, not from ICU. On Windows Server 2019, .NET uses the operating system's older ICU, which may not know recent names (`Europe/Kyiv`, added in 2022).
+- **App-local ICU** (a copy of ICU shipped with the application) gives a Windows host an up-to-date list of names. Use it on Windows Server 2019, and on every Windows host that shares a store with other hosts (a Windows coordinator behind a Linux scheduler, say), so that it knows every name the others accept; a Linux host's list is its `tzdata` package's. It is the application's choice, in the application's project file; a library cannot turn it on, and the Pug.Schedula packages take no dependency on ICU:
+
+  ```xml
+  <ItemGroup>
+    <PackageReference Include="Microsoft.ICU.ICU4C.Runtime" Version="72.1.0.3" />
+    <RuntimeHostConfigurationOption Include="System.Globalization.AppLocalIcu" Value="72.1.0.3" />
+  </ItemGroup>
+  ```
+
+  It works for framework-dependent and self-contained applications. Its caveats: the package carries ICU for `win-x64`, `win-x86`, `win-arm64`, `linux-x64` and `linux-arm64` only (none for Alpine Linux or macOS); it adds roughly 30 MB per platform; ICU changes sorting and string comparison for the whole process; and with the setting on and the ICU files missing, the process ends at start ("Failed to load app-local ICU: …"), with no fallback to the operating system's ICU.
+- **Check a Windows Server 2019 host on the server itself** (GitHub's hosted runners no longer offer Server 2019): the host starts, and with app-local ICU it accepts a recent name such as `Europe/Kyiv`.
+
 ## Topologies
 
 | Topology | This host | Elsewhere |
@@ -288,7 +308,7 @@ These combine: several scheduler or coordinator hosts on one Postgres store are 
 
 ## Pitfalls
 
-- **Every scheduler or coordinator host needs ICU and an up-to-date IANA tz database** (Linux containers: `libicu` and `tzdata`, no `InvariantGlobalization`). Completion re-resolves the schedule's time zone on the coordinator's host, and a host that cannot resolve it fails every completion of that schedule: the run never records. Time zones must be IANA IDs; Windows IDs are refused at registration.
+- **A host without IANA time zone support, or with an outdated zone list.** Without the support (a Linux image without `tzdata`, or a Windows host with ICU turned off), the start-up check stops the host's start. With an outdated list (Windows Server 2019 without app-local ICU), the host starts but refuses the names it lacks, and when it is the coordinator, it fails every completion of a schedule another host accepted with such a name, so that schedule's runs never record. See "Time zones".
 - **Scheduling a type that is not schedulable here.** Registration answers 400 "Job type '…' is not registered". Handler registration doesn't count, so add `AddSchedulableJobType` in every host that accepts schedules for the type.
 - **Two migration tools on one database.** Each keeps its own record of what it applied (DbUp its journal, a database administrator none), so a second tool runs every step again and fails on the existing tables. Pick one for the database's whole life.
 - **Starting the host before migrating, with the check on.** `AddScheduleStoreSchemaValidation()` fails the start of a host whose database is behind, so call `MigrateSchedulingSchema` (or apply the release's SQL file) before `app.Run()`. Without the check, such a host starts and fails at its first query.

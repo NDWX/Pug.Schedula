@@ -102,7 +102,7 @@ Exactly one of `CronExpression` and `Interval` must be set:
 
 - **Cron:** standard five-field Cronos syntax (minute, hour, day of month, month, day of week), with no seconds field. It is evaluated in `TimeZone`, so occurrences follow local time across DST. A local time skipped by DST fires at the jump, and an ambiguous one fires once.
 - **Interval:** a positive `TimeSpan` (in practice, at least 1 s). Occurrences stay on a fixed grid (`anchor + k × Interval`) and never drift with late completions.
-- **`TimeZone`** is required for both modes. It is an IANA identifier such as `Australia/Melbourne`, resolved by the scheduler host's time-zone database. An unknown one, or a Windows ID such as `AUS Eastern Standard Time`, is an `ArgumentException` (400).
+- **`TimeZone`** is required for both modes. It is an IANA identifier such as `Australia/Melbourne`, resolved by the scheduler host's time-zone database. An unknown one (including a name too recent for the host's zone list), or a Windows ID such as `AUS Eastern Standard Time`, is an `ArgumentException` (400).
 - **`NotBefore` / `NotAfter`** are an optional window, UTC, inclusive at both ends. `NotBefore` must be strictly before `NotAfter`. Pass `DateTimeKind.Utc` values: the calculator treats any `DateTime` as UTC without converting it.
 
 The first occurrence (stored at registration, and after a definition update that changes the recurrence):
@@ -278,7 +278,7 @@ The same exceptions surface in-process and through `SchedulerClient`:
 - **Durations are whole seconds.** `Interval`, `Threshold`, `Backoff` and `Timeout` with a fraction of a second are refused with `ArgumentException` (400). `Interval` must be at least 1 s and a specified `Timeout` at least 5 s (a zero `Timeout` means "use the default"), `Backoff` not negative, and `Threshold` at least the host's `MinimumMisfireThreshold` (default 15 s).
 - **The payload is not secret.** Anyone with `LIST` or `GET_INFO` on the schedule reads it. Store references to secrets, never the secrets.
 - **A blank or whitespace identifier is not reliably a 400 over HTTP.** Several schedule routes answer 500 today (a defect). Validate identifiers before calling.
-- **Time zones are resolved on the scheduler host.** An identifier that works on your machine fails with 400 if the host's time-zone data lacks it (for example, a container image without tzdata).
+- **Time zones are resolved on the scheduler host.** An identifier that works on your machine fails with 400 if the host's zone list lacks it, for example a recent name such as `Europe/Kyiv` on a Windows Server 2019 host that relies on the operating system's older copy of ICU (International Components for Unicode). A host that cannot resolve IANA names at all does not start (its start-up check refuses), so a 400 for a long-standing name points to the identifier itself: misspelled, or a Windows ID.
 - **Run-now on a disabled or paused schedule, or twice before a worker claims, gets 409.** It is a normal outcome. Surface it ("paused" or "already requested") rather than retrying in a loop.
 - **Changing an interval schedule's recurrence (its window included) resets its phase**, because a recurrence change recomputes the next occurrence from now (or from `NotBefore`). Other edits keep it.
 - **A `SKIP` schedule with a tight `Threshold` skips occurrences** whenever workers are busy or slow to poll. Keep the threshold well above the workers' poll interval.
