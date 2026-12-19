@@ -47,9 +47,11 @@ namespace Pug.Schedula
 			}
 
 			// IANA only. The zone is looked up again at every completion, possibly on another host
-			// (the coordinator's), and every platform's tz database knows IANA IDs natively. A
-			// Windows ID resolves on Linux only through ICU's conversion, so a schedule stored with
-			// one would fail every completion on a host without ICU (#47).
+			// (the coordinator's), so the stored identifier must resolve on every platform a host may
+			// run on. IANA identifiers do: Linux reads them from its tz database files, and Windows
+			// translates them to its own zones through ICU (#73: TimeZoneSupportCheckService stops a
+			// host that cannot). A Windows identifier resolves on Linux only through ICU's conversion,
+			// so a schedule stored with one would fail every completion on a host without ICU (#47).
 			if( !timeZone.HasIanaId )
 				throw new ArgumentException(
 						$"Time zone '{recurrence.TimeZone}' is not an IANA identifier; use the IANA form " +

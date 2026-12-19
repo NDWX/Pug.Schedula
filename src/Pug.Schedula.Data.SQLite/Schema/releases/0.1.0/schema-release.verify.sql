@@ -1,0 +1,1 @@
+select json( case when ( select release from schedulingSchema ) = '0.1.0' then '1' else 'schedulingSchema.release is not 0.1.0' end );

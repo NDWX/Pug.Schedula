@@ -8,6 +8,7 @@
 #   build.ps1 -Stage test         [-Version 0.1.0 | -PreviewSuffix preview.<run>] [-SchemaRelease]
 #   build.ps1 -Stage pack         [-Version 0.1.0 | -PreviewSuffix preview.<run>] [-SchemaRelease]
 #   build.ps1 -Stage schema-files
+#   build.ps1 -Stage release-markers
 #   build.ps1 -Stage checksums
 #   build.ps1 -Stage push         [-Source <feed>] [-DryRun]                       (NUGET_API_KEY in the environment)
 #   build.ps1 -Stage release      -Tag schedula-v0.1.0 -Version 0.1.0 [-Prerelease] [-DryRun]   (GH_TOKEN in the environment)
@@ -15,14 +16,19 @@
 # identify decides what a git ref builds and writes it to the workflow's outputs (GITHUB_OUTPUT): the
 # tag schedula-v<X.Y.Z> releases X.Y.Z, the tag schedula-pre-v<X.Y.Z> the pre-release
 # X.Y.Z-pre.<UTC stamp>, and any other ref (a dry run, a local run) builds <Version>-dev.<UTC stamp> and
-# releases nothing. A tag's X.Y.Z must equal <Version>, its commit must be on the main branch of the
-# remote 'origin', and its GitHub release must not be published yet. Only a release tag builds with
-# -SchemaRelease, unless -SchemaRelease asks a dry run to, which then builds <Version> itself, as the
-# release tag would (it still publishes nothing).
+# releases nothing. A tag's X.Y.Z must equal <Version>, its GitHub release must not be published yet, and
+# its commit must be on the main branch of the remote 'origin' (a release tag), or on the release branch
+# release/X.Y.Z or on main (a pre-release tag). Every tag, release or pre-release, builds with
+# -SchemaRelease, so a pre-release meets the release's schema checks and ships the SQL files for database
+# administrators too. Any other ref builds without it, unless -SchemaRelease asks a dry run to, which then
+# builds <Version> itself, as the release tag would (it still publishes nothing).
 #
-# The test stage runs the completion gate of CLAUDE.md in the Release configuration, built at the full
-# version that the pack stage will pack: the packages hold the very assemblies the tests ran ("built
-# once"). The version is -Version when given, <Version>-<PreviewSuffix> with -PreviewSuffix (the develop
+# The test stage first checks that every provider's Schema/schema.lock still holds, unchanged, each line
+# that a release tag (schedula-v<X.Y.Z>) shipped: SchemaLockTests lets the schema release named after the
+# version being built change while its release branch prepares it, so once that version is tagged, the
+# tag is what freezes it (docs/schema-steps.md). It then runs the completion gate of CLAUDE.md in the
+# Release configuration, built at the full version that the pack stage will pack: the packages hold the
+# very assemblies the tests ran ("built once"). The version is -Version when given, <Version>-<PreviewSuffix> with -PreviewSuffix (the develop
 # branch's previews), and <Version>-dev.<UTC stamp> otherwise, so that a build on any other branch or
 # machine can never be mistaken for the release of <Version>. The Postgres tests start PostgreSQL in
 # Testcontainers and need Docker; in a shell started before the account joined the docker group, run the
@@ -40,8 +46,16 @@
 # carries that version and commit, which a rebuild after the tests would have changed.
 #
 # The schema-files stage writes, into dist/, the SQL files for database administrators of a release
-# build (docs/schema-steps.md, "Applying the schema"), through build/Pug.Schedula.SchemaFiles as the
-# test stage built it. Run it after pack, which empties dist/ first.
+# build (-SchemaRelease: a release or pre-release tag, or a dry run that asks for it; docs/schema-steps.md,
+# "Applying the schema"), through build/Pug.Schedula.SchemaFiles as the test stage built it, each file
+# named after the tested version (a pre-release's files after its X.Y.Z-pre.<stamp>). Run it after pack,
+# which empties dist/ first.
+#
+# The release-markers stage writes the marker files of every schema release that lacks them, in each
+# provider's Schema/releases/<release>/ folder, through build/Pug.Schedula.SchemaFiles's release-markers
+# command; it never overwrites a file. The release commit runs it after assigning a schema release in both
+# ScheduleStoreSchema.cs files (docs/schema-steps.md, "Releasing"); no workflow runs it. It builds the
+# tool in the Debug configuration, so it never touches the Release build that the test stage records.
 #
 # The checksums stage writes dist/SHA256SUMS, covering every other file in dist/.
 #
@@ -55,9 +69,10 @@
 #
 # The release stage creates a draft GitHub release for -Tag holding exactly what is in dist/ (run
 # checksums first, so that SHA256SUMS is among it), through the gh CLI. It first checks that every package
-# in dist/ is at -Version, and that -Version and -Prerelease are what -Tag builds. A draft that already
-# exists is brought in line with dist/; a published release is never touched, because its assets are
-# immutable.
+# in dist/ is at -Version, that -Version and -Prerelease are what -Tag builds, and that dist/ holds the SQL
+# files for database administrators, each named after -Version, which every tag attaches. A draft that
+# already exists is brought in line with dist/; a published release is never touched, because its assets
+# are immutable.
 #
 # -DryRun prints the commands that push or release would run instead of running them. The push stage's
 # nuget.org query still runs; the release stage's listing of the existing releases is printed too, so a
@@ -65,12 +80,13 @@
 #
 # -SchemaRelease builds, tests and packs as a release does (dotnet ... -p:SchemaRelease=true): the tests
 # and the provider packages then fail while a schema plan is unreleased, and the tests fail when the
-# newest schema release is named after a version newer than the packages' (docs/schema-steps.md).
+# newest schema release is named after a version newer than the packages' X.Y.Z, their pre-release label
+# ignored, so a pre-release of 0.1.0 may ship the schema release 0.1.0 (docs/schema-steps.md).
 
 [CmdletBinding()]
 param(
 	[Parameter( Mandatory )]
-	[ValidateSet( 'identify', 'test', 'pack', 'schema-files', 'checksums', 'push', 'release' )]
+	[ValidateSet( 'identify', 'test', 'pack', 'schema-files', 'release-markers', 'checksums', 'push', 'release' )]
 	[string] $Stage,
 
 	# identify stage: the git ref being built; a release or pre-release tag decides the version
@@ -294,10 +310,12 @@ function Write-StageOutputs
 }
 
 # What a ref builds. A tag decides the version, which must match <Version>; any other ref (a branch,
-# through workflow_dispatch, or a local run) builds <Version>-dev.<stamp> and releases nothing. Only a
-# release tag builds with -SchemaRelease; a dry run does when asked to, and then builds <Version> itself,
-# so that a dry run meets every check that only a stable version meets (NuGet's warning NU5104, for a
-# stable package with a pre-release dependency, would otherwise first fail the release tag's run).
+# through workflow_dispatch, or a local run) builds <Version>-dev.<stamp> and releases nothing. Every tag,
+# release or pre-release, builds with -SchemaRelease, so that a pre-release fails while a schema plan is
+# unreleased, as the release would, and ships the SQL files for database administrators; a dry run builds
+# with it when asked to, and then builds <Version> itself, so that a dry run meets every check that only a
+# stable version meets (NuGet's warning NU5104, for a stable package with a pre-release dependency, would
+# otherwise first fail the release tag's run).
 function Resolve-BuildIdentity
 {
 	param( [string] $Ref )
@@ -337,20 +355,32 @@ function Resolve-BuildIdentity
 		prerelease     = $prerelease
 		release        = $true
 		tag            = $tag
-		schema_release = -not $prerelease
+		schema_release = $true
 	}
 }
 
-# Release and pre-release tags go on the main branch, after develop is merged into it (RELEASING.md).
-# The commit being built (HEAD, the tagged commit in the workflow) must be on origin's main, fetched
-# afresh. The workflow checks out the whole history (fetch-depth: 0), which the ancestry check needs.
-function Assert-OnMain
+# A release tag goes on the main branch, after the release branch release/X.Y.Z is merged into it. A
+# pre-release tag goes on the release branch itself, so fixes can still be made there before it merges
+# into main (RELEASING.md). The commit being built (HEAD, the tagged commit in the workflow) must be on
+# the branch its tag kind requires, fetched afresh from the remote 'origin'. A pre-release tag's commit
+# is also accepted on origin's main: re-running a failed pre-release run after the release branch was
+# deleted (as the release's last step does) must still pass. The workflow checks out the whole history
+# (fetch-depth: 0), which the ancestry check needs.
+function Assert-OnAllowedBranch
 {
 	param( [Parameter( Mandatory )] [string] $Tag )
 
+	if( $Tag -notmatch $script:TagPattern )
+	{
+		throw "tag '$Tag' is not schedula-v<X.Y.Z> or schedula-pre-v<X.Y.Z>"
+	}
+
+	$isPrerelease = [bool] $Matches['pre']
+	$releaseBranch = "release/$( $Matches['version'] )"
+
 	if( ( Invoke-Native -FilePath 'git' -Capture -ReadOnly -Arguments @( '-C', $script:RepoRoot, 'rev-parse', '--is-shallow-repository' ) ) -eq 'true' )
 	{
-		throw "the repository is a shallow clone, so whether tag '$Tag' is on main cannot be checked; check it out with its whole history (actions/checkout's fetch-depth: 0)"
+		throw "the repository is a shallow clone, so whether tag '$Tag' is on its branch cannot be checked; check it out with its whole history (actions/checkout's fetch-depth: 0)"
 	}
 
 	try
@@ -360,20 +390,139 @@ function Assert-OnMain
 	}
 	catch
 	{
-		throw "the main branch of the remote 'origin' could not be fetched ($( $_.Exception.Message )); release tags go on main, so origin must have one"
+		throw "the main branch of the remote 'origin' could not be fetched ($( $_.Exception.Message )); tags go on main or on a release branch, so origin must have main"
+	}
+
+	$candidates = @( 'main' )
+
+	if( $isPrerelease )
+	{
+		# The release branch may not exist on the remote (never pushed, or deleted after the release), which
+		# is not an error by itself: the commit is still accepted on main. Only "on neither" fails.
+		$null = & git -C $script:RepoRoot fetch --quiet --no-tags origin "+refs/heads/${releaseBranch}:refs/remotes/origin/$releaseBranch" 2>&1
+
+		if( $LASTEXITCODE -eq 0 )
+		{
+			$candidates = @( $releaseBranch, 'main' )
+		}
+		else
+		{
+			Write-Host "the remote 'origin' has no branch $releaseBranch; only origin/main is accepted"
+		}
 	}
 
 	$commit = Get-Commit
 
-	# exit code 0: an ancestor of origin/main (or its tip); 1: not one; anything else: an error
-	& git -C $script:RepoRoot merge-base --is-ancestor $commit 'refs/remotes/origin/main'
-
-	switch( $LASTEXITCODE )
+	foreach( $branch in $candidates )
 	{
-		0 { Write-Host "commit $commit is on origin/main" }
-		1 { throw "tag '$Tag' is on commit $commit, which is not on origin/main; merge develop into main and tag main (RELEASING.md)" }
-		default { throw "git merge-base exited with code $LASTEXITCODE while checking that $commit is on origin/main" }
+		# exit code 0: an ancestor of the branch (or its tip); 1: not one; anything else: an error
+		& git -C $script:RepoRoot merge-base --is-ancestor $commit "refs/remotes/origin/$branch"
+
+		switch( $LASTEXITCODE )
+		{
+			0 { Write-Host "commit $commit is on origin/$branch"; return }
+			1 { }
+			default { throw "git merge-base exited with code $LASTEXITCODE while checking that $commit is on origin/$branch" }
+		}
 	}
+
+	if( $isPrerelease )
+	{
+		throw "tag '$Tag' is on commit $commit, which is on neither origin/$releaseBranch nor origin/main; pre-release tags go on the release branch $releaseBranch (RELEASING.md)"
+	}
+
+	throw "tag '$Tag' is on commit $commit, which is not on origin/main; release tags go on main: merge the release branch $releaseBranch into main and tag main (RELEASING.md)"
+}
+
+# The backstop of the schema freeze once a release has shipped (docs/schema-steps.md, "After a release:
+# the freeze"). SchemaLockTests lets the schema release named after the version being built change, and
+# then prints its new lock lines, because that release is still being prepared on its release branch; it
+# cannot tell an edit of a shipped step that came with its new lock line. The schema release X.Y.Z has
+# shipped exactly when its release tag schedula-vX.Y.Z exists. For every such tag, every lock line of
+# every provider's Schema/schema.lock at that tag (the lines of every release up to and including X.Y.Z)
+# must be in the working tree's lock unchanged; a line that is missing, or whose step's line differs,
+# fails the stage. Pre-release tags (schedula-pre-v) ship previews whose schema may still change, so they
+# are not compared. With no release tag, nothing has shipped and the check passes. The tags must be
+# present: the workflows check out the whole history with its tags (fetch-depth: 0), and a shallow
+# clone, whose tags cannot be relied on, fails the check.
+function Assert-ShippedSchemaLocks
+{
+	if( ( Invoke-Native -FilePath 'git' -Capture -ReadOnly -Arguments @( '-C', $script:RepoRoot, 'rev-parse', '--is-shallow-repository' ) ) -eq 'true' )
+	{
+		throw "the repository is a shallow clone, so the schema locks cannot be compared with the release tags; check it out with its whole history and tags (actions/checkout's fetch-depth: 0)"
+	}
+
+	$listing = Invoke-Native -FilePath 'git' -Capture -ReadOnly -Arguments @( '-C', $script:RepoRoot, 'tag', '--list', 'schedula-v*' )
+
+	# Only release tags in the exact form schedula-vX.Y.Z count; the pattern above also lists any tag that
+	# merely starts with schedula-v.
+	$tags = @( "$listing" -split "`n" | ForEach-Object Trim | Where-Object { $_ -match '^schedula-v\d+\.\d+\.\d+$' } )
+
+	if( -not $tags )
+	{
+		Write-Host 'no release tag (schedula-v<X.Y.Z>) exists, so no schema release has shipped; the schema locks have nothing to keep'
+		return
+	}
+
+	# A lock's lines that lock a step: blank lines and comments ('#') are not compared, so the header may
+	# change. Each line's second field is its step's identity, which tells a changed line from a missing one.
+	function Get-LockLines( [string] $Text )
+	{
+		return @( $Text -split "`n" | ForEach-Object Trim | Where-Object { $_ -and -not $_.StartsWith( '#' ) } )
+	}
+
+	$problems = [Collections.Generic.List[string]]::new()
+	$compared = 0
+
+	foreach( $tag in $tags )
+	{
+		# The locks the tag holds, wherever a provider kept one then; a provider added later has none at the
+		# tag, and a provider removed later still has to keep its lock.
+		$files = Invoke-Native -FilePath 'git' -Capture -ReadOnly -Arguments @( '-C', $script:RepoRoot, 'ls-tree', '-r', '--name-only', $tag, '--', 'src' )
+		$locks = @( "$files" -split "`n" | ForEach-Object Trim | Where-Object { $_ -match '^src/[^/]+/Schema/schema\.lock$' } )
+
+		if( -not $locks )
+		{
+			$problems.Add( "tag $tag holds no src/<project>/Schema/schema.lock, so what it shipped cannot be checked" )
+			continue
+		}
+
+		foreach( $path in $locks )
+		{
+			$shipped = Get-LockLines ( Invoke-Native -FilePath 'git' -Capture -ReadOnly -Arguments @( '-C', $script:RepoRoot, 'show', "${tag}:$path" ) )
+			$file = Join-Path $script:RepoRoot $path
+			$current = ( Test-Path -LiteralPath $file ) ? ( Get-LockLines ( Get-Content -Raw -LiteralPath $file ) ) : @()
+
+			foreach( $line in $shipped )
+			{
+				$compared++
+
+				if( $current -ccontains $line )
+				{
+					continue
+				}
+
+				$identity = ( $line -split ' ' )[1]
+				$now = @( $current | Where-Object { ( $_ -split ' ' )[1] -ceq $identity } )
+
+				if( $now )
+				{
+					$problems.Add( "$( $path ): the line of step $identity differs from the one tag $tag shipped`n      shipped: $line`n      now:     $( $now -join ' | ' )" )
+				}
+				else
+				{
+					$problems.Add( "$( $path ): the line of step $identity, which tag $tag shipped, is missing`n      shipped: $line" )
+				}
+			}
+		}
+	}
+
+	if( $problems )
+	{
+		throw "the schema locks no longer hold what the release tags shipped; a shipped step never changes, so restore the shipped lines and the steps' SQL, and make the fix a new plan in a new release (docs/schema-steps.md):`n  $( $problems -join "`n  " )"
+	}
+
+	Write-Host "the schema locks hold, unchanged, every lock line that the release tags $( $tags -join ', ' ) shipped ($compared compared)"
 }
 
 # A tag publishes to nuget.org, so the variables that publishing needs must be set before anything is
@@ -740,8 +889,8 @@ function Assert-PackedAssemblies
 }
 
 # Creates the draft release for -Tag from dist/, or replaces the assets of the draft a previous run
-# left. A published release is an error: its assets cannot be replaced. A release (not a pre-release)
-# attaches the SQL files for database administrators, which the schema-files stage writes.
+# left. A published release is an error: its assets cannot be replaced. Every draft, of a release or of a
+# pre-release, attaches the SQL files for database administrators, which the schema-files stage writes.
 function Publish-GitHubRelease
 {
 	if( -not $Tag )
@@ -796,24 +945,46 @@ function Publish-GitHubRelease
 		throw "$dist has no SHA256SUMS; run -Stage checksums first"
 	}
 
+	# Every tag, release or pre-release, builds in release mode (-SchemaRelease), so its draft attaches the
+	# SQL files for database administrators. The schema-files stage names each one after the version it
+	# serves: pug-schedula-<provider>-<version>.sql for a new database, and
+	# pug-schedula-<provider>-<release>-to-<version>.sql for a database at an earlier schema release. Each
+	# must name -Version, so the files cannot be those of another build, and each provider that has a file
+	# must have the file for a new database.
 	$sql = @( $files | Where-Object Extension -eq '.sql' )
 
-	if( -not $Prerelease -and -not $sql )
+	if( -not $sql )
 	{
-		throw "$dist has no SQL files for database administrators; a release attaches them (run -Stage schema-files after pack)"
+		throw "$dist has no SQL files for database administrators; a $( $tagPrerelease ? 'pre-release' : 'release' ) attaches them (run -Stage schema-files after pack)"
 	}
 
-	if( $Prerelease -and $sql )
+	$sqlName = "^pug-schedula-(?<provider>[a-z]+)-(?:.+-to-)?$( [regex]::Escape( $Version ) )\.sql$"
+	$misnamed = @( $sql | Where-Object { $_.Name -notmatch $sqlName } )
+
+	if( $misnamed )
 	{
-		throw "$dist holds SQL files for database administrators, which a pre-release does not attach: $( $sql.Name -join ', ' )"
+		throw "SQL files in $dist are not named after ${Version}: $( $misnamed.Name -join ', ' )"
+	}
+
+	$providers = @( $sql | ForEach-Object { [regex]::Match( $_.Name, $sqlName ).Groups['provider'].Value } | Sort-Object -Unique )
+	$withoutNewDatabase = @( $providers | Where-Object { $sql.Name -notcontains "pug-schedula-$_-$Version.sql" } )
+
+	if( $withoutNewDatabase )
+	{
+		throw "$dist has no SQL file for a new database of the providers $( $withoutNewDatabase -join ', ' ) (pug-schedula-<provider>-$Version.sql)"
 	}
 
 	$title = "Pug.Schedula $Version"
-	$notes = "$title. The packages are published to nuget.org; verify these copies against SHA256SUMS."
+	$notes = "$title. The packages are published to nuget.org; verify these copies against SHA256SUMS." +
+			 ' The pug-schedula-<provider>-*.sql files apply the schedule store''s schema by hand, for a database that no migration tool manages: the file named after this version creates it in a new database, and each <release>-to-' + $Version + ' file upgrades a database at that schema release (docs/schema-steps.md, "Applying the schema").'
 
-	if( $sql )
+	# A pre-release is a preview of a release still being prepared, whose schema release may still change
+	# (docs/schema-steps.md, "After a release: the freeze"). A migration journal records the steps it
+	# applied by name, so a database this pre-release migrated never runs a later edit of one of them, and
+	# the start-up check, which reads only the release's name, still reports it current.
+	if( $Prerelease )
 	{
-		$notes += ' The pug-schedula-<provider>-*.sql files apply the schedule store''s schema by hand, for a database that no migration tool manages: the file named after this version creates it in a new database, and each <release>-to-' + $Version + ' file upgrades a database at that schema release (docs/schema-steps.md, "Applying the schema").'
+		$notes += " This is a pre-release: until $tagVersion is released, the steps of schema release $tagVersion may still change. A database migrated by this pre-release would not receive a later edit of a step it already ran, since the migration journal records steps by name, and the start-up check would still report it current; such a database may need recreating, or fixing by hand, before it is used with the release $tagVersion."
 	}
 
 	$paths = @( $files | ForEach-Object FullName )
@@ -862,7 +1033,7 @@ switch( $Stage )
 		if( $identity.release )
 		{
 			Assert-PublishingVariables -Tag $identity.tag
-			Assert-OnMain -Tag $identity.tag
+			Assert-OnAllowedBranch -Tag $identity.tag
 			Assert-ReleaseNotPublished -Tag $identity.tag
 
 			if( $identity.prerelease )
@@ -878,14 +1049,15 @@ switch( $Stage )
 		Write-StageOutputs $identity
 	}
 
-	# The completion gate (CLAUDE.md): the plugin and package versions agree, the solution builds without
-	# warnings, then the tests pass, the Postgres ones against a Testcontainers container (Docker
-	# required). The solution is built at the version the pack stage packs, and the tests run on that
+	# The completion gate (CLAUDE.md): the plugin and package versions agree, the schema locks still hold
+	# what every release tag shipped (Assert-ShippedSchemaLocks), the solution builds without warnings,
+	# then the tests pass, the Postgres ones against a Testcontainers container (Docker required). The solution is built at the version the pack stage packs, and the tests run on that
 	# build (--no-build), so the packages hold exactly what the tests ran. The record of an earlier build
 	# is removed first, so a failed build or test run leaves nothing to pack.
 	'test'
 	{
 		Assert-PluginVersion
+		Assert-ShippedSchemaLocks
 		$requested = Resolve-RequestedVersion
 		$buildVersion = $requested ? $requested : "$( Get-ProjectVersion )-dev.$( Get-BuildStamp )"
 		$commit = Get-Commit
@@ -985,6 +1157,16 @@ switch( $Stage )
 
 		Invoke-Native -FilePath 'dotnet' -Arguments @(
 			'run', '--no-build', '-c', 'Release', '--project', $script:SchemaFilesProject, '--', $dist, $record.version )
+	}
+
+	# A schema release's marker files, written into the provider projects' source folders. See the header.
+	# The tool is built first, with -m:1 like every build here, since `dotnet run` would hand an MSBuild
+	# switch to the program as an argument.
+	'release-markers'
+	{
+		Invoke-Native -FilePath 'dotnet' -Arguments @( 'build', $script:SchemaFilesProject, '-m:1', '-nologo' )
+		Invoke-Native -FilePath 'dotnet' -Arguments @(
+			'run', '--no-build', '--project', $script:SchemaFilesProject, '--', 'release-markers', $script:RepoRoot )
 	}
 
 	'checksums'

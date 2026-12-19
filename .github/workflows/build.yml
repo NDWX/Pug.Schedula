@@ -37,7 +37,12 @@ jobs:
       PREVIEW_SUFFIX: ${{ inputs.preview-suffix }}
       SCHEMA_RELEASE: ${{ inputs.schema-release }}
     steps:
+      # The whole history, which with fetch-depth 0 includes every tag: the test stage compares each
+      # provider's schema lock with the lock of every release tag (schedula-v<X.Y.Z>), which the default
+      # shallow checkout without tags would not hold, and it fails on a shallow clone.
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: ./.github/actions/setup
 
       # Anonymous Docker Hub pulls are capped per IP address, which shared runners exhaust; logged-in

@@ -1,0 +1,1 @@
+delete from schedulingSchema where identifier = 1 and release = '0.1.0';

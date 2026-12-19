@@ -25,8 +25,8 @@ Design rationale for every major shape lives in [`docs/DECISIONS.md`](https://gi
 | `Pug.Schedula.JobHandler.Abstractions` | `IScheduledJobHandler`, `IScheduledJobHandlerFactory` and its registry — all a handler author references. |
 | `Pug.Schedula.Worker` | `ScheduleWorker` — the execution pump, one attended job at a time — and `WorkerOptions`. |
 | `Pug.Schedula.Worker.DependencyInjection` | `AddSchedulingWorkers` (one call per worker group), `AddScheduledJobHandler<T>`, `AddScheduledJobHandlerFactory<T>` — the worker host's DI. |
-| `Pug.Schedula.DependencyInjection` | `AddScheduling`, `AddScheduleRetention` (opt-in), job type registration (`AddSchedulableJobType`, `AddJobPayloadValidator`). |
-| `Pug.Schedula.Services` | The scheduler's hosted service: `ScheduleRetentionService`, which `AddScheduleRetention` registers, or a host constructs itself. |
+| `Pug.Schedula.DependencyInjection` | `AddScheduling` (with the time zone start-up check), `AddScheduleRetention` (opt-in), job type registration (`AddSchedulableJobType`, `AddJobPayloadValidator`). |
+| `Pug.Schedula.Services` | The scheduler's hosted services: `ScheduleRetentionService`, which `AddScheduleRetention` registers, and `TimeZoneSupportCheckService`, which `AddScheduling` registers; a host that wires its own hosted services constructs them itself. |
 | `Pug.Schedula.WebApi.Common` · `.WebApi.Models` · `.ExecutionCoordinator.WebApi.Models` | HTTP surface contracts shared by the endpoints and the clients: those every surface shares, the scheduler's and administration's, and the coordinator's. |
 | `Pug.Schedula.WebApi` | `MapSchedulingEndpoints()`, `MapExecutionCoordinatorEndpoints()`, `MapSchedulingAdministrationEndpoints()`. |
 | `Pug.Schedula.Worker.WebApi` | `MapScheduleWorkerEndpoints()` — separate so a worker host references nothing it does not need. |
@@ -216,10 +216,10 @@ The optional `AddScheduleStoreSchemaValidation()` makes the host refuse to start
 service starts, when the database is behind or ahead of the schema release the provider package
 needs, or cannot be read. With it on, deploy every schema release by stopping the old hosts,
 migrating, then starting the new ones: a migrated database is ahead of an old host, which then does not
-restart, even after an additive change. A package built before the schema's first release carries no
-schema release: with it the check passes a database that records
-none, and a database created by such a package's scripts must be dropped and recreated before a
-released package can migrate it. How the schema is organized, changed and released:
+restart, even after an additive change. The schema's first release is 0.1.0: from it on, each release
+migrates a database forward, and a released step never changes. A database created by the scripts of a
+package from before 0.1.0 records no release and must be dropped and recreated once before 0.1.0
+migrates it. How the schema is organized, changed and released:
 [`docs/schema-steps.md`](https://github.com/NDWX/Pug.Schedula/blob/main/docs/schema-steps.md).
 
 **Claim limits.** `ExecutionCoordinatorOptions` (passed to `AddScheduling`) bounds each claim.
@@ -249,9 +249,40 @@ duration the worker was handed.
 **Time zones.** `Recurrence.TimeZone` must be an IANA identifier (`Australia/Melbourne`); a Windows ID
 (`AUS Eastern Standard Time`) is refused at registration and update with `ArgumentException` (400).
 The zone is looked up again at every completion, on the coordinator's host, so every host running the
-`Scheduler` or the coordinator needs ICU and an up-to-date IANA time-zone database: on Linux
-containers install `libicu` and `tzdata`, and do not enable `InvariantGlobalization`. A host that
-cannot resolve a schedule's zone fails every completion of it.
+`Scheduler` or the coordinator must resolve IANA names; a host that cannot resolve a schedule's zone
+fails every completion of it. `AddScheduling` therefore registers a start-up check,
+`TimeZoneSupportCheckService` (`Pug.Schedula.Services`): before any hosted service starts, it looks up
+`America/New_York` and fails the host's start with `InvalidOperationException` when that zone is not
+found or is not an IANA zone, naming the platform's remedy. Worker hosts do not call `AddScheduling` and
+need none of this. What each platform needs:
+
+- **Linux:** the `tzdata` package. .NET reads the zone files in `/usr/share/zoneinfo` (or in the
+  directory the `TZDIR` environment variable names) and needs no ICU (International Components for
+  Unicode) for them; `InvariantGlobalization` does not affect the lookup. Leave the
+  `System.TimeZoneInfo.Invariant` setting (`DOTNET_SYSTEM_TIMEZONE_INVARIANT`) off: it leaves only UTC.
+- **Windows:** .NET translates IANA names to Windows zones through ICU, so ICU must be enabled: the
+  `InvariantGlobalization`, `System.Globalization.UseNls` and `System.TimeZoneInfo.Invariant` settings
+  stay off. The daylight-saving rules still come from the Windows zones, which Windows Update keeps
+  current. On Windows Server 2019, .NET uses the operating system's older ICU, which may not know recent
+  names (`Europe/Kyiv`, added in 2022).
+
+**App-local ICU** (a copy of ICU shipped with the application) gives a Windows host an up-to-date list of
+IANA names. It is needed on Windows Server 2019 for recent names, and recommended on every Windows host
+that shares a store with other hosts (a Windows coordinator behind a Linux scheduler, say), so that it
+knows every name the others accept. The application's project file turns it on; a library cannot:
+
+```xml
+<ItemGroup>
+  <PackageReference Include="Microsoft.ICU.ICU4C.Runtime" Version="72.1.0.3" />
+  <RuntimeHostConfigurationOption Include="System.Globalization.AppLocalIcu" Value="72.1.0.3" />
+</ItemGroup>
+```
+
+The package carries ICU for `win-x64`, `win-x86`, `win-arm64`, `linux-x64` and `linux-arm64` only (none
+for Alpine Linux or macOS), adds roughly 30 MB per platform, and changes sorting and string comparison for
+the whole process. With the setting on and the ICU files missing, the process ends at start ("Failed to
+load app-local ICU"), with no fallback. For these reasons the Pug.Schedula packages take no dependency on
+ICU.
 
 **SQLite host requirements.** WAL journal mode (`MigrateSchedulingSchema` sets it; on a database
 migrated by hand, run `PRAGMA journal_mode = WAL` once) and a busy timeout: units of work run as real transactions (a write begins `IMMEDIATE`), and under WAL readers

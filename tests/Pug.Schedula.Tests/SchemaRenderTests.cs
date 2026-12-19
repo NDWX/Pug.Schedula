@@ -142,45 +142,50 @@ public abstract class SchemaRenderApplyTests
 	private static async Task<string?> ReleaseAsync( DbConnection connection ) =>
 		await connection.QuerySingleOrDefaultAsync<string>( "select release from schedulingSchema;" );
 
-	// Today's schema, every plan of which is unreleased: the file the tests' option renders creates
-	// every table, and each step's verify passes again afterwards.
+	// Today's schema, as the release's file for a new database (Render( null ), which the 0.1.0 release
+	// attaches): it creates every table, records the release, and each step's verify passes again
+	// afterwards.
 	[Fact]
-	public Task TodaysSchemaRenderedWithItsUnreleasedPlansApplies() => WithDatabaseAsync( async connectionString =>
+	public Task TodaysSchemaFileForANewDatabaseApplies() => WithDatabaseAsync( async connectionString =>
 	{
-		await ApplyAsync( connectionString, Manifest.Render( null, includeUnreleased: true ) );
+		await ApplyAsync( connectionString, Manifest.Render( null ) );
 
 		foreach( SchemaStep step in Manifest.Steps )
 		{
-			Assert.True( await TableExistsAsync( connectionString, CreatedTable( step ) ), $"{step.Identity} created no table." );
+			// A release's marker step creates no table: it records the release.
+			if( Manifest.Releases.All( release => release.Name != step.Plan ) )
+				Assert.True( await TableExistsAsync( connectionString, CreatedTable( step ) ), $"{step.Identity} created no table." );
 
 			await ApplyAsync( connectionString, step.Verify );
 		}
+
+		Assert.Equal( Manifest.CurrentRelease, await ReleaseAsync( connectionString ) );
 	} );
 
-	// Today's plans as a first release 0.1.0, then releases 0.2.0 and 0.3.0 adding one table each, with
+	// Today's release 0.1.0, then releases 0.2.0 and 0.3.0 adding one table each, with
 	// the provider's release marker. Each manifest reads the provider assembly's resources, plus the later
-	// releases' SQL given here; releases is how many of the three it holds.
+	// releases' SQL given here and their marker files, written from the provider's template by the Build
+	// helper; releases is how many of the three it holds.
 	private SchemaManifest Released( int releases )
 	{
 		Func<string, string?> readResource = ProviderResources( Provider, new Dictionary<string, string>
 		{
-			[ "Schema/extra/extra-table.deploy.sql" ] = "create table extraTable( c integer );\n",
-			[ "Schema/extra/extra-table.verify.sql" ] = SelectNothingFrom( "extraTable" ),
-			[ "Schema/extra/extra-table.rollback.sql" ] = "drop table extraTable;\n",
-			[ "Schema/later/later-table.deploy.sql" ] = "create table laterTable( c integer );\n",
-			[ "Schema/later/later-table.verify.sql" ] = SelectNothingFrom( "laterTable" ),
-			[ "Schema/later/later-table.rollback.sql" ] = "drop table laterTable;\n"
+			[ "Schema/plans/extra/extra-table.deploy.sql" ] = "create table extraTable( c integer );\n",
+			[ "Schema/plans/extra/extra-table.verify.sql" ] = SelectNothingFrom( "extraTable" ),
+			[ "Schema/plans/extra/extra-table.rollback.sql" ] = "drop table extraTable;\n",
+			[ "Schema/plans/later/later-table.deploy.sql" ] = "create table laterTable( c integer );\n",
+			[ "Schema/plans/later/later-table.verify.sql" ] = SelectNothingFrom( "laterTable" ),
+			[ "Schema/plans/later/later-table.rollback.sql" ] = "drop table laterTable;\n"
 		} );
 
 		SchemaRelease[] all =
 		{
-			new( "0.1.0", Manifest.Unreleased ),
+			new( "0.1.0", Manifest.Releases[ 0 ].Plans ),
 			new( "0.2.0", new[] { Plan( "extra", Array.Empty<string>(), "extra-table" ) } ),
 			new( "0.3.0", new[] { Plan( "later", Array.Empty<string>(), "later-table" ) } )
 		};
 
-		return new SchemaManifest( readResource, "test store", all.Take( releases ).ToArray(), Array.Empty<SchemaPlan>(),
-									ReleaseMarker( Provider ) );
+		return Build( readResource, all.Take( releases ).ToArray(), Array.Empty<SchemaPlan>(), ReleaseMarker( Provider ) );
 	}
 
 	private async Task<string?> ReleaseAsync( string connectionString )
@@ -272,12 +277,12 @@ public abstract class SchemaRenderApplyTests
 	{
 		Dictionary<string, string> resources = new()
 		{
-			[ "Schema/p/first.deploy.sql" ] = "create table firstTable( c integer );\n",
-			[ "Schema/p/first.verify.sql" ] = SelectNothingFrom( "firstTable" ),
-			[ "Schema/p/first.rollback.sql" ] = "drop table firstTable;\n",
-			[ "Schema/p/second.deploy.sql" ] = "create table secondTable( c integer );\n",
-			[ "Schema/p/second.verify.sql" ] = FailingVerify,
-			[ "Schema/p/second.rollback.sql" ] = "drop table secondTable;\n"
+			[ "Schema/plans/p/first.deploy.sql" ] = "create table firstTable( c integer );\n",
+			[ "Schema/plans/p/first.verify.sql" ] = SelectNothingFrom( "firstTable" ),
+			[ "Schema/plans/p/first.rollback.sql" ] = "drop table firstTable;\n",
+			[ "Schema/plans/p/second.deploy.sql" ] = "create table secondTable( c integer );\n",
+			[ "Schema/plans/p/second.verify.sql" ] = FailingVerify,
+			[ "Schema/plans/p/second.rollback.sql" ] = "drop table secondTable;\n"
 		};
 
 		return Build( resources, Array.Empty<SchemaRelease>(), new[] { Plan( "p", Array.Empty<string>(), "first", "second" ) },

@@ -61,18 +61,19 @@ public class SchemaReleaseTests
 	{
 		string? newer = ReleasesNewerThanTheirPackage( new[]
 		{
-			( PostgresSchema.Manifest, PackageVersion( typeof( PostgresSchema ) ) ),
-			( SqliteSchema.Manifest, PackageVersion( typeof( SqliteSchema ) ) )
+			( PostgresSchema.Manifest, PackageVersion( typeof( PostgresSchema ).Assembly ) ),
+			( SqliteSchema.Manifest, PackageVersion( typeof( SqliteSchema ).Assembly ) )
 		} );
 
 		Assert.True( newer is null, newer );
 	}
 
-	// The informational version the build compiled into a type's assembly: the package version, followed
-	// by "+<commit>" when Source Link adds the commit.
-	private static string PackageVersion( Type type ) =>
-		type.Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ??
-		throw new InvalidOperationException( $"{type.Assembly.GetName().Name} has no informational version." );
+	// The informational version the build compiled into an assembly: the package version, followed by
+	// "+<commit>" when Source Link adds the commit. SchemaLockTests reads the provider's package version
+	// here too.
+	internal static string PackageVersion( Assembly assembly ) =>
+		assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ??
+		throw new InvalidOperationException( $"{assembly.GetName().Name} has no informational version." );
 
 	// The release build's message, naming each store whose newest schema release is newer than its
 	// package version, or null when there is none. A store with no release has nothing to compare.
@@ -92,24 +93,23 @@ public class SchemaReleaseTests
 
 	// Whether the schema release's version is newer than the package version, comparing their X.Y.Z
 	// numerically (0.10.0 is newer than 0.9.0) and ignoring the pre-release label and build metadata of
-	// either, so a release named 0.1.0 is not newer than the package 0.1.0-dev.202612110600+<commit>.
-	internal static bool IsNewerThan( string release, string packageVersion ) => CoreVersion( release ) > CoreVersion( packageVersion );
+	// either, so a release named 0.1.0 is not newer than the package 0.1.0-dev.202612110600+<commit>, nor
+	// than the pre-release package 0.1.0-pre.202612190600 that a pre-release tag builds in release mode
+	// (D37, amended for the 0.1.0 release). Semantic versioning's precedence would rank 0.1.0 above
+	// 0.1.0-pre.<stamp> and refuse it; this comparison deliberately does not. X.Y.Z comes from
+	// PackageVersions.Core, which the lock test also uses to tell the release being prepared, so the two
+	// checks read versions alike.
+	internal static bool IsNewerThan( string release, string packageVersion ) =>
+		PackageVersions.Core( release ) > PackageVersions.Core( packageVersion );
 
-	// X.Y.Z of a semantic version: the part before any '-' (pre-release label) or '+' (build metadata).
-	private static Version CoreVersion( string version )
-	{
-		int end = version.IndexOfAny( new[] { '-', '+' } );
-		string core = end < 0 ? version : version[ ..end ];
-
-		// System.Version also accepts X.Y and W.X.Y.Z, which no package or release version takes.
-		if( !Version.TryParse( core, out Version? parsed ) || parsed.Build < 0 || parsed.Revision >= 0 )
-			throw new ArgumentException( $"'{version}' is not a version of the form X.Y.Z.", nameof( version ) );
-
-		return parsed;
-	}
-
-	// The comparison is proved here on every run, since the release-build test is skipped outside one.
+	// The comparison is proved here on every run, since the release-build test is skipped outside one. A
+	// pre-release tag builds in release mode too, so a pre-release package of an X.Y.Z may ship the schema
+	// release named X.Y.Z, the release it is a pre-release of, but not a later one.
 	[Theory]
+	[InlineData( "0.1.0", "0.1.0-pre.1", false )]
+	[InlineData( "0.0.9", "0.1.0-pre.1", false )]
+	[InlineData( "0.2.0", "0.1.0-pre.1", true )]
+	[InlineData( "0.1.1", "0.1.0-pre.1", true )]
 	[InlineData( "0.2.0", "0.1.0", true )]
 	[InlineData( "0.1.0", "0.1.0", false )]
 	[InlineData( "0.1.0", "0.2.0", false )]

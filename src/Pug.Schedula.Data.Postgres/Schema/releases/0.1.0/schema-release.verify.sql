@@ -1,0 +1,1 @@
+do $$ begin if ( select release from schedulingSchema ) is distinct from '0.1.0' then raise exception 'schedulingSchema.release is not 0.1.0'; end if; end $$;
