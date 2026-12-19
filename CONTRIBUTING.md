@@ -15,6 +15,9 @@ record a new decision, or an amendment to an existing one, when your change alte
 3. **Open a draft pull request** into `develop` early, and complete its checklist before marking it
    ready for review.
 
+A release is the exception: it is prepared on a release branch, `release/X.Y.Z`, cut from `develop`,
+needs no issue, and is merged into `main` and then back into `develop` (see [Releasing](#releasing)).
+
 ## The gate
 
 A change is done only when both commands pass:
@@ -58,14 +61,21 @@ them, so before changing anything that touches the database:
   development database that already applied its earlier form must be recreated.
 - **A released step never changes.** A fix is a new plan in a later release (see
   [After the first release: the freeze](docs/schema-steps.md#after-the-first-release-the-freeze)).
-- **Releasing** a package version that changes the schema starts with a release commit, which moves
-  the unreleased plans into a release named after the version and appends their lines to each
-  provider's `Schema/schema.lock` (see [Releasing](docs/schema-steps.md#releasing)).
+- **Releasing** a package version that changes the schema starts with a release commit on the
+  release branch, which moves the unreleased plans into a release named after the version, writes the
+  release's marker files (`dotnet run --project build/Pug.Schedula.SchemaFiles -- release-markers`),
+  and appends the release's lines to each provider's `Schema/schema.lock` (see
+  [Releasing](docs/schema-steps.md#releasing)).
+- **Never edit a release's marker files** (`Schema/releases/<release>/`): they are released steps. A
+  change to a provider's `ReleaseMarker` template applies only to the releases written after it.
 
 ## Releasing
 
 Versions, tags, the release workflow, the preview packages and the one-time setup are described in
-[`RELEASING.md`](RELEASING.md). Every package shares one version, `<Version>` in the root
+[`RELEASING.md`](RELEASING.md). A release is prepared on a release branch, `release/X.Y.Z`, cut from
+`develop`: the release commit and every fix found while stabilising the release go on it, a pull request
+merges it into `main`, which is tagged, and another merges it back into `develop`, which is then bumped
+past the release. Every package shares one version, `<Version>` in the root
 `Directory.Build.props`; bump the `pug-schedula` plugin's `version` in
 `claude/pug-schedula/.claude-plugin/plugin.json` in the same commit, or the build script fails.
 

@@ -1,0 +1,1 @@
+insert into schedulingSchema( identifier, release ) values ( 1, '0.1.0' );

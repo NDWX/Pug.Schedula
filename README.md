@@ -216,10 +216,10 @@ The optional `AddScheduleStoreSchemaValidation()` makes the host refuse to start
 service starts, when the database is behind or ahead of the schema release the provider package
 needs, or cannot be read. With it on, deploy every schema release by stopping the old hosts,
 migrating, then starting the new ones: a migrated database is ahead of an old host, which then does not
-restart, even after an additive change. A package built before the schema's first release carries no
-schema release: with it the check passes a database that records
-none, and a database created by such a package's scripts must be dropped and recreated before a
-released package can migrate it. How the schema is organized, changed and released:
+restart, even after an additive change. The schema's first release is 0.1.0: from it on, each release
+migrates a database forward, and a released step never changes. A database created by the scripts of a
+package from before 0.1.0 records no release and must be dropped and recreated once before 0.1.0
+migrates it. How the schema is organized, changed and released:
 [`docs/schema-steps.md`](https://github.com/NDWX/Pug.Schedula/blob/main/docs/schema-steps.md).
 
 **Claim limits.** `ExecutionCoordinatorOptions` (passed to `AddScheduling`) bounds each claim.

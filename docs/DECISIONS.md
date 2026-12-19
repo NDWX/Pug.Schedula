@@ -1882,7 +1882,8 @@ write, release and apply steps: `docs/schema-steps.md`.
   that version is released (user decision). A plan groups the steps of one issue or task and may
   require earlier plans. A step has deploy, verify and rollback SQL. A step's identity, `plan/step`,
   never names a release, so the entry a migration tool's journal keeps for it never changes when its
-  plan is released. Each release closes with a marker step the manifest generates,
+  plan is released. Each release closes with a marker step the manifest generates (written once into
+  frozen files since the 0.1.0 release; see the amendment on the release markers below),
   `<release>/schema-release`, which writes the release's name into the new `schedulingSchema` table
   (one row, identifier 1); the database's release is read from there, however it was migrated. The
   marker is guarded (review of PR #68): a later release's deploy updates the row only `where release =
@@ -1899,7 +1900,8 @@ write, release and apply steps: `docs/schema-steps.md`.
 - **A C# manifest decides the order and the names (user decision),** not the file names: each
   provider's `ScheduleStoreSchema.Manifest`, a lazily built static (`ApplicationData` calls
   `InitializeUpgradeScripts()` from its constructor), holding the design comments that the C# strings
-  held before. The SQL is in embedded resources, `Schema/<plan>/<step>.{deploy,verify,rollback}.sql`.
+  held before. The SQL is in embedded resources, `Schema/<plan>/<step>.{deploy,verify,rollback}.sql`
+  (moved under `Schema/plans/` for the 0.1.0 release; see the amendment on the release markers below).
   `GetSchemaUpgradeScripts()` keeps its signature and is built from the manifest
   (`SchemaManifest.ToSchemaVersions()`: one schema version per release, and one more for the
   unreleased plans).
@@ -2031,6 +2033,37 @@ write, release and apply steps: `docs/schema-steps.md`.
   start-up check enabled, every schema release needs that order, an additive change included: once the
   database is migrated it is ahead of the old hosts, which then do not restart.
 
+**Amended (0.1.0 release):** the first release has shipped. Both manifests list the plans
+`schedule-store`, `domain-exclusions` and `schema-release`, in that order, in `SchemaRelease( "0.1.0" )`,
+with no unreleased plan, and each provider's `Schema/schema.lock` holds the release's lines, its marker
+step `0.1.0/schema-release` included. The rules stated above for the time before the first release end
+here: the unreleased plans are no longer edited in place (D30's rule), the locks no longer hold only
+their header, and a released package's start-up check meets no package without a release. The freeze
+("After the first release" above) applies: every schema change is a new plan, and a database migrated
+by 0.1.0 is upgraded by later releases, never dropped and recreated. A database created by the
+pre-release packages' scripts (before 0.1.0) must still be dropped and recreated once: its journal
+names the same steps, so a migration by 0.1.0 would apply only the marker step and record 0.1.0 over
+whatever earlier form of the steps it ran. The tests that stated that no release existed now assert
+the released manifest, and the behaviour of a package with no release stays tested through manifests
+and release lists built by the tests (`SchemaMigrationTests`' `BeforeTheFirstRelease…` tests).
+
+**Amended (0.1.0 release; user decision): the release markers are frozen files, and the plans moved
+under `Schema/plans/`.** A marker step generated from the provider's `ISchemaReleaseMarker` when the
+manifest loads would change every past release's marker, and fail the lock, at the first change to
+that template, so a released marker is frozen text like any released step. Each provider project holds
+a release's marker as three files, `Schema/releases/<release>/schema-release.{deploy,verify,rollback}.sql`,
+embedded and loaded by the manifest like a plan's step and hashed by the lock; the step's identity stays
+`<release>/schema-release`, so no journal entry changes. The manifest no longer generates them, and
+refuses a release whose marker files are missing, naming the command that writes them:
+`dotnet run --project build/Pug.Schedula.SchemaFiles -- release-markers` (or `build/build.ps1 -Stage
+release-markers`), which writes, from the template, the files of every release that lacks them and never
+overwrites a file. The release commit runs it after assigning the release, before appending the lock
+lines. The template's `Deploy`, `Verify` and `Rollback` now serve only that command; `Precondition`, run
+by `Render` in the file for database administrators and never locked, stays on the same interface. The
+plans' files moved from `Schema/<plan>/` to `Schema/plans/<plan>/` (with `git mv`, contents unchanged),
+so the two kinds of step have folders of their own. The 0.1.0 marker files hold exactly what the
+template wrote before, so the 0.1.0 lock lines are unchanged.
+
 ## D37 — Versioning and the release pipeline (#69)
 
 Before the first release (0.1.0), the packages get one source of metadata, a version scheme for 0.x and
@@ -2139,6 +2172,17 @@ for 1.0, continuous integration and a release pipeline. How to release: `RELEASI
   tag (review of PR #70). Schema release names must ascend in semantic versioning's precedence, which the
   manifest's validation checks in every build (review of PR #70): a release named `0.1.5` after `0.2.0`
   is a mistyped name that the version guard alone would let through.
+
+**Amended (0.1.0 release; user decision):** releases use a release branch, merged into `main` and then
+back into `develop` (the git-flow pattern), so other work can keep merging into `develop` without
+changing what a planned release ships. "Tags on `main`" above now reads: after the release branch is
+merged into it, not `develop`. A release is prepared on `release/X.Y.Z`, cut from `develop`, with no
+issue: the release commit (`<Version>`, the schema release and its lock lines, `plugin.json`, the skills;
+checked with `pwsh build/build.ps1 -Stage test -SchemaRelease`) and every fix found while stabilising
+the release go on that branch. A pull request merges it into `main`, which is tagged and released as
+before; a second pull request merges it back into `develop` (the ruleset of `develop` requires one),
+resolving any conflicts there; only then is `develop` bumped past the release, so the bump and the
+release branch do not conflict. `RELEASING.md` ("Releasing a version, step by step") holds the steps.
 
 ## D38 — Time zone support on every host (#73)
 
@@ -2285,13 +2329,20 @@ Docker run `--filter "Category!=Postgres"`. The HTTP/API suites stay on SQLite.
   with previews from `develop` to GitHub Packages (sub-phase B); the release workflow on
   `schedula-v` / `schedula-pre-v` tags on `main`, the tested build packed once, nuget.org through
   trusted publishing, a draft GitHub release with the SQL files for database administrators, the schema
-  release version guard, and `RELEASING.md` (sub-phase C) (D37) — **implemented, awaiting review**. Next:
-  the first release (0.1.0), whose release commit follows `RELEASING.md`.
+  release version guard, and `RELEASING.md` (sub-phase C) (D37) — **implemented, awaiting review**. The
+  first release (0.1.0) followed, below.
 - **Time zone support on every host (#73)** — the start-up check `TimeZoneSupportCheckService`,
   registered by `AddScheduling`, with its pure rule (sub-phase A); the requirement per platform,
   app-local ICU for Windows hosts and the correction of D12's #47 amendment in the documentation
   (sub-phase B) (D38) — **implemented, awaiting review**. The check on a real Windows Server 2019
   machine is manual and has not run yet.
+- **The 0.1.0 release** — the release commit, on the release branch `release/0.1.0`: both manifests
+  release `schedule-store`, `domain-exclusions` and `schema-release` as `0.1.0`, the locks hold the
+  release's lines, the tests that stated that no release existed assert the released manifest, and the
+  documentation describes the state after the first release (D36 amended); releases now use a release
+  branch merged into `main` and back into `develop` (D37 amended) — **prepared, awaiting review**. From
+  0.1.0 on the schema is frozen: databases are upgraded by later releases, not recreated; only a database
+  created before 0.1.0 is recreated once.
 - **Phase 1 COMPLETE.** Carry-over: webhook dispatch (D14, superseded by D19: a webhook is now a
   handler) still deferred.
 - **Phase 2** `Pug.ReportConfigurations` (sub-phases 2a–2e, same shape as this repo).

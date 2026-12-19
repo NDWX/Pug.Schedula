@@ -4,7 +4,8 @@
 	     Pug.Schedula.Data.Postgres and Pug.Schedula.Data.SQLite projects. With the SchemaRelease
 	     property (dotnet pack -p:SchemaRelease=true, as a release build runs it), packing fails while
 	     the provider embeds a schema step that its Schema/schema.lock does not list: a step of a plan
-	     that no release ships yet, or of a release whose lines were not appended to the lock.
+	     that no release ships yet, or of a release (its marker step included) whose lines were not
+	     appended to the lock.
 
 	     It reads files only, and loads nothing that was built. The lock lists exactly the manifest's
 	     released steps (SchemaLockTests), and the embedded steps are exactly the manifest's steps
@@ -21,11 +22,17 @@
 		       Text="The schema release check of $(MSBuildProjectName) found no schema lock at $(_SchemaLockFile)." />
 
 		<ItemGroup>
-			<!-- Each step's deploy resource, Schema/<plan>/<step>.deploy.sql, gives the step's identity,
-			     <plan>/<step>, as the lock spells it. -->
+			<!-- Each step's deploy resource gives the step's identity as the lock spells it: a plan's
+			     Schema/plans/<plan>/<step>.deploy.sql gives <plan>/<step>, and a release's marker
+			     Schema/releases/<release>/schema-release.deploy.sql gives <release>/schema-release, so a
+			     release whose marker files are not locked is refused too. -->
 			<_SchemaStepDeploy Include="@(EmbeddedResource)"
-			                   Condition="$([System.String]::Copy('%(EmbeddedResource.LogicalName)').StartsWith('Schema/')) And $([System.String]::Copy('%(EmbeddedResource.LogicalName)').EndsWith('.deploy.sql'))">
-				<StepIdentity>$([System.String]::Copy('%(EmbeddedResource.LogicalName)').Substring(7).Replace('.deploy.sql', ''))</StepIdentity>
+			                   Condition="$([System.String]::Copy('%(EmbeddedResource.LogicalName)').StartsWith('Schema/plans/')) And $([System.String]::Copy('%(EmbeddedResource.LogicalName)').EndsWith('.deploy.sql'))">
+				<StepIdentity>$([System.String]::Copy('%(EmbeddedResource.LogicalName)').Substring(13).Replace('.deploy.sql', ''))</StepIdentity>
+			</_SchemaStepDeploy>
+			<_SchemaStepDeploy Include="@(EmbeddedResource)"
+			                   Condition="$([System.String]::Copy('%(EmbeddedResource.LogicalName)').StartsWith('Schema/releases/')) And $([System.String]::Copy('%(EmbeddedResource.LogicalName)').EndsWith('.deploy.sql'))">
+				<StepIdentity>$([System.String]::Copy('%(EmbeddedResource.LogicalName)').Substring(16).Replace('.deploy.sql', ''))</StepIdentity>
 			</_SchemaStepDeploy>
 
 			<!-- A lock line is "<release> <plan>/<step> <hashes>", so a locked identity stands between

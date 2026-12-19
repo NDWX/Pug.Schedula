@@ -10,7 +10,7 @@ namespace Pug.Schedula.Data.Schema
 											int LineNumber );
 
 	// The freeze of a store's released schema steps: a provider's Schema/schema.lock lists every step of
-	// every release in the manifest, the generated release markers included, in the order they run, with
+	// every release in the manifest, the release markers included, in the order they run, with
 	// the SHA-256 of each step's three scripts. A released step must never change, so the lock and the
 	// manifest must agree; SchemaLockTests checks it with Check, and releasing a version appends the
 	// lines Lines returns for it. This type is the one place that knows the lock's format and hash.

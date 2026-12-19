@@ -8,6 +8,7 @@
 #   build.ps1 -Stage test         [-Version 0.1.0 | -PreviewSuffix preview.<run>] [-SchemaRelease]
 #   build.ps1 -Stage pack         [-Version 0.1.0 | -PreviewSuffix preview.<run>] [-SchemaRelease]
 #   build.ps1 -Stage schema-files
+#   build.ps1 -Stage release-markers
 #   build.ps1 -Stage checksums
 #   build.ps1 -Stage push         [-Source <feed>] [-DryRun]                       (NUGET_API_KEY in the environment)
 #   build.ps1 -Stage release      -Tag schedula-v0.1.0 -Version 0.1.0 [-Prerelease] [-DryRun]   (GH_TOKEN in the environment)
@@ -43,6 +44,12 @@
 # build (docs/schema-steps.md, "Applying the schema"), through build/Pug.Schedula.SchemaFiles as the
 # test stage built it. Run it after pack, which empties dist/ first.
 #
+# The release-markers stage writes the marker files of every schema release that lacks them, in each
+# provider's Schema/releases/<release>/ folder, through build/Pug.Schedula.SchemaFiles's release-markers
+# command; it never overwrites a file. The release commit runs it after assigning a schema release in both
+# ScheduleStoreSchema.cs files (docs/schema-steps.md, "Releasing"); no workflow runs it. It builds the
+# tool in the Debug configuration, so it never touches the Release build that the test stage records.
+#
 # The checksums stage writes dist/SHA256SUMS, covering every other file in dist/.
 #
 # The push stage pushes every package in dist/ to -Source (nuget.org by default). On nuget.org each
@@ -70,7 +77,7 @@
 [CmdletBinding()]
 param(
 	[Parameter( Mandatory )]
-	[ValidateSet( 'identify', 'test', 'pack', 'schema-files', 'checksums', 'push', 'release' )]
+	[ValidateSet( 'identify', 'test', 'pack', 'schema-files', 'release-markers', 'checksums', 'push', 'release' )]
 	[string] $Stage,
 
 	# identify stage: the git ref being built; a release or pre-release tag decides the version
@@ -985,6 +992,16 @@ switch( $Stage )
 
 		Invoke-Native -FilePath 'dotnet' -Arguments @(
 			'run', '--no-build', '-c', 'Release', '--project', $script:SchemaFilesProject, '--', $dist, $record.version )
+	}
+
+	# A schema release's marker files, written into the provider projects' source folders. See the header.
+	# The tool is built first, with -m:1 like every build here, since `dotnet run` would hand an MSBuild
+	# switch to the program as an argument.
+	'release-markers'
+	{
+		Invoke-Native -FilePath 'dotnet' -Arguments @( 'build', $script:SchemaFilesProject, '-m:1', '-nologo' )
+		Invoke-Native -FilePath 'dotnet' -Arguments @(
+			'run', '--no-build', '--project', $script:SchemaFilesProject, '--', 'release-markers', $script:RepoRoot )
 	}
 
 	'checksums'

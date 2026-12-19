@@ -18,8 +18,8 @@ public class SchemaLockTests
 		return reader.ReadToEnd();
 	}
 
-	// The real locks: before the first release they hold only their header, and from then on every
-	// released step. When a release is assigned in the manifest but not yet locked, the failure message
+	// The real locks: every released step, from release 0.1.0, the first, on (before it they held only
+	// their header). When a release is assigned in the manifest but not yet locked, the failure message
 	// gives the lines to append.
 	[Theory]
 	[MemberData( nameof( Providers ), MemberType = typeof( SchemaManifestTests ) )]
@@ -157,7 +157,7 @@ public class SchemaLockTests
 		string locked = LockOf( TwoReleases(), "0.1.0", "0.2.0" );
 
 		Dictionary<string, string> resources = Resources( "a/x", "a/y", "b/z" );
-		resources[ $"Schema/a/y.{kind}.sql" ] += "-- edited\n";
+		resources[ $"Schema/plans/a/y.{kind}.sql" ] += "-- edited\n";
 
 		string problem = Assert.Single( SchemaLock.Check( TwoReleases( resources ), locked ) );
 

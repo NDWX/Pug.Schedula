@@ -22,9 +22,10 @@ namespace Pug.Schedula.Data.SQLite
 		}
 
 		// The seam the tests use: the sessions report schemaReleases instead of the manifest's releases, so
-		// the start-up check meets a package with releases before the first one ships. Only the sessions
-		// see it: the upgrade scripts (GetSchemaUpgradeScripts) stay the manifest's, since ApplicationData
-		// reads them in its constructor, before this constructor's body runs.
+		// the start-up check meets a package with other releases than this one's (a later release, or none
+		// at all, as before the first release shipped). Only the sessions see it: the upgrade scripts
+		// (GetSchemaUpgradeScripts) stay the manifest's, since ApplicationData reads them in its
+		// constructor, before this constructor's body runs.
 		internal DapperData( string location, DbProviderFactory dataProvider, IReadOnlyList<string> schemaReleases )
 			: base( location, dataProvider )
 		{

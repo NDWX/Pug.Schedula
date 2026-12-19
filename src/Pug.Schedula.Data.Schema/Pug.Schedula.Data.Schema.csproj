@@ -11,6 +11,8 @@
 
 	<ItemGroup>
 		<InternalsVisibleTo Include="Pug.Schedula.Tests" />
+		<!-- build/Pug.Schedula.SchemaFiles writes a new release's marker files (SchemaReleaseMarkerFiles). -->
+		<InternalsVisibleTo Include="Pug.Schedula.SchemaFiles" />
 	</ItemGroup>
 
 	<ItemGroup>

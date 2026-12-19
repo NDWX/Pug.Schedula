@@ -10,27 +10,37 @@ The schema follows the model of the Sqetch migration tool:
 
 - **A release** is named after the package version that ships it: a semantic version such as `0.1.0`
   or `0.2.0-beta.1`, without build metadata. A release is assigned only when that version is
-  released. The manifest generates a closing **marker step** at the end of each release, with the
-  identity `<release>/schema-release`. The marker's deploy writes the release's name into the one row
-  (identifier 1) of the `schedulingSchema` table; its verify raises an error unless that row names the
-  release; its rollback restores the previous release's name, or deletes the row for the first
-  release. The marker is how a database records its release, however it was migrated. Each marker is
-  **guarded by the release the database must hold before it**: a later release's deploy is
+  released. Each release closes with a **marker step**, with the identity `<release>/schema-release`,
+  whose three SQL files are in the provider project under `Schema/releases/<release>/`:
+  `schema-release.deploy.sql`, `schema-release.verify.sql` and `schema-release.rollback.sql`. The
+  marker's deploy writes the release's name into the one row (identifier 1) of the `schedulingSchema`
+  table; its verify raises an error unless that row names the release; its rollback restores the
+  previous release's name, or deletes the row for the first release. The marker is how a database
+  records its release, however it was migrated. Each marker is **guarded by the release the database
+  must hold before it**: a later release's deploy is
   `update schedulingSchema set release = '<new>' where identifier = 1 and release = '<previous>'`, so on a
   database at any other release it changes no row and its verify fails the step; the first release's
   deploy inserts the row, which the table's primary key refuses when the database already records a
-  release; and each rollback changes the row only while it names the release being rolled back. The
-  provider's marker SQL is its `ISchemaReleaseMarker` (`Deploy`, `Verify`, `Rollback`, and
-  `Precondition`, which the file for database administrators runs first; see "Applying the schema").
+  release; and each rollback changes the row only while it names the release being rolled back.
+  **A release's marker files are frozen like its plans' steps**, and the lock hashes them. They are
+  written once, when the release is assigned, by the command
+  `dotnet run --project build/Pug.Schedula.SchemaFiles -- release-markers` (or `pwsh build/build.ps1
+  -Stage release-markers`), from the provider's template, its `ISchemaReleaseMarker` (`Deploy`,
+  `Verify` and `Rollback`); the command writes the files of every release lacking them and never
+  overwrites a file. The manifest reads the files and never the template, so a later change to the
+  template shapes only the markers of later releases, and a manifest refuses a release whose marker
+  files are missing, naming the command. The fourth member, `Precondition`, is not a step: the file for
+  database administrators runs it first, so it may change in any version (see "Applying the schema").
 - **A plan** groups the steps of one schema change, one issue or task, in the order they run. Its
   name is kebab-case. A plan may require other plans: each required plan must come earlier in the
   manifest, and a released plan may not require an unreleased one.
 - **A step** has a kebab-case name and three SQL files per provider, in the provider project:
-  `Schema/<plan>/<step>.deploy.sql`, `Schema/<plan>/<step>.verify.sql` and
-  `Schema/<plan>/<step>.rollback.sql`. The provider's project file embeds every `Schema/**/*.sql`
-  file under the logical name `Schema/<plan>/<step>.<kind>.sql`, so a new file needs no project
-  change. The SQL is read with its line endings turned into LF, and `.gitattributes` keeps `*.sql` and
-  `*.lock` files at LF.
+  `Schema/plans/<plan>/<step>.deploy.sql`, `Schema/plans/<plan>/<step>.verify.sql` and
+  `Schema/plans/<plan>/<step>.rollback.sql`. The provider's project file embeds every `Schema/**/*.sql`
+  file under a logical name that is its path in the project (`Schema/plans/<plan>/<step>.<kind>.sql`,
+  and `Schema/releases/<release>/schema-release.<kind>.sql` for a marker), so a new file needs no
+  project change. The SQL is read with its line endings turned into LF, and `.gitattributes` keeps
+  `*.sql` and `*.lock` files at LF.
 
 **A step's identity** is `plan/step`, for example `schedule-store/occurrence-table`. It is fixed when
 the step is written and never names a release, so the entry that a migration tool's journal keeps for
@@ -60,13 +70,17 @@ version than the release before it, a missing or later requirement, a missing re
 a plan without steps, a release without plans) at once, in one
 `InvalidOperationException`.
 
-**Today** no release has shipped, and every plan is unreleased, on both providers:
+**Today** one release has shipped, `0.1.0`, the first, and it holds every plan, on both providers; no
+plan is unreleased:
 
-| Plan | Requires | Steps |
-|---|---|---|
-| `schedule-store` | | `schedule-table`, `occurrence-table`, `run-table`, `domain-settings-table` |
-| `domain-exclusions` (#54) | `schedule-store` | `domain-exclusion-table` |
-| `schema-release` (#66) | | `schema-release-table` (the `schedulingSchema` table) |
+| Release | Plan | Requires | Steps |
+|---|---|---|---|
+| `0.1.0` | `schedule-store` | | `schedule-table`, `occurrence-table`, `run-table`, `domain-settings-table` |
+| `0.1.0` | `domain-exclusions` (#54) | `schedule-store` | `domain-exclusion-table` |
+| `0.1.0` | `schema-release` (#66) | | `schema-release-table` (the `schedulingSchema` table) |
+
+The release closes with its marker step, `0.1.0/schema-release` (its files in
+`Schema/releases/0.1.0/`), which records `0.1.0` in the `schedulingSchema` table.
 
 **`GetSchemaUpgradeScripts()`**, the providers' public API from `Pug.Application.Data`, is built from
 the manifest (`SchemaManifest.ToSchemaVersions()`). Each release becomes a `SchemaVersion` numbered by
@@ -97,7 +111,7 @@ relies on it.
 
    On PostgreSQL a verify may hold several statements. On SQLite it is one statement (rule 3): the
    column check and the index checks are joined with `union all` and the statement ends with
-   `limit 0`, as in the SQLite provider's `Schema/schedule-store/occurrence-table.verify.sql`. A verify
+   `limit 0`, as in the SQLite provider's `Schema/plans/schedule-store/occurrence-table.verify.sql`. A verify
    may be blank only where no cheap check exists (a data change whose check would scan a large table,
    say); every step of today's schema has one, and so has every marker step.
 3. **On SQLite, a verify is ONE statement and a deploy returns no rows.** Microsoft.Data.Sqlite's
@@ -110,9 +124,10 @@ relies on it.
    `SqliteSchemaRenderApplyTests.ExecuteNonQueryWouldHideTheFailingVerify` shows the failure the rule
    prevents.
 
-`SchemaManifestTests` runs every rule over each provider's manifest, and over a manifest that releases
-today's plans as two releases with the provider's real release marker, so the generated marker steps
-and the marker's preconditions keep the rules before the first release ships.
+`SchemaManifestTests` runs every rule over each provider's manifest, whose release `0.1.0` closes with
+the first release's marker step, and over a manifest that splits today's plans into two releases, whose
+second marker the tests write from the provider's real template, so a later release's marker step and
+the marker's preconditions keep the rules before a second release ships.
 4. **The rollback is the exact inverse of the deploy:** it drops what the deploy created and restores
    what the deploy changed. DbUp never runs rollbacks; they are kept correct for the Sqetch adapter
    (#67), whose continuous integration can prove them.
@@ -131,15 +146,16 @@ and the marker's preconditions keep the rules before the first release ships.
 
 1. Name the plan in kebab-case after its issue or task, and name its steps.
 2. For each step, write its three files on **both** providers, under the same names:
-   `src/Pug.Schedula.Data.Postgres/Schema/<plan>/<step>.{deploy,verify,rollback}.sql` and
-   `src/Pug.Schedula.Data.SQLite/Schema/<plan>/<step>.{deploy,verify,rollback}.sql`.
+   `src/Pug.Schedula.Data.Postgres/Schema/plans/<plan>/<step>.{deploy,verify,rollback}.sql` and
+   `src/Pug.Schedula.Data.SQLite/Schema/plans/<plan>/<step>.{deploy,verify,rollback}.sql`.
 3. Append `new SchemaPlan( "<plan>", <required plans>, new[] { "<step>", … } )` to the unreleased
    plans of both `ScheduleStoreSchema.cs` files, with a comment explaining the shape of the change.
 4. Change the store's SQL in `DapperDataSessionBase` as the plan needs (SQL changes go in the base; a
    provider overrides only its dialect).
-5. Update the tests that list today's plans: `SchemaManifestTests` (the plan names, `ExpectedIdentities`;
-   `EachRollbackDropsWhatItsDeployCreated` expects each step to create one table, which a step that
-   alters a table does not). Every store-backed test database is migrated through the DbUp adapters,
+5. Update the tests that list today's plans: `SchemaManifestTests` (the plan names, `ExpectedIdentities`,
+   and `GetSchemaUpgradeScriptsListsTheStepsInManifestOrder`, in which the unreleased plans form the
+   schema version after the last release; `EachRollbackDropsWhatItsDeployCreated` expects each step
+   to create one table, which a step that alters a table does not). Every store-backed test database is migrated through the DbUp adapters,
    so the gate runs every deploy and verify on both providers.
 
 Until it is released, a plan may still be edited in place. A development database that ran an earlier
@@ -149,22 +165,30 @@ and would not run them again.
 ## Releasing
 
 A package release that ships schema changes releases them in its release commit, made by hand on
-`develop` before the release is merged into `main` and tagged (`RELEASING.md`, "Releasing a version, step
-by step"):
+the release branch `release/<version>`, which is cut from `develop`, merged into `main` and tagged there,
+then merged back into `develop` (`RELEASING.md`, "Releasing a version, step by step"):
 
 1. In both `ScheduleStoreSchema.cs` files, move every unreleased plan, in order, into a new
-   `new SchemaRelease( "<package version>", new[] { … } )` at the end of the releases. The unreleased
-   plans become empty.
-2. Run the tests. `SchemaLockTests.TheLockHoldsExactlyTheReleasedSteps` fails for each provider with
+   `new SchemaRelease( "<package version>", new[] { … } )` at the end of the releases (the
+   `Releases` list). The unreleased plans become empty.
+2. Write the new release's marker files: `dotnet run --project build/Pug.Schedula.SchemaFiles --
+   release-markers` (or `pwsh build/build.ps1 -Stage release-markers`). It writes
+   `Schema/releases/<version>/schema-release.{deploy,verify,rollback}.sql` in both provider projects
+   from each provider's template, and never overwrites a file, so the earlier releases' files stay as
+   they are. Review the files and commit them with the release; from then on they never change. Until
+   they exist, every test that loads a provider's manifest fails with "Release '<version>' lacks its
+   marker files", naming the command.
+3. Run the tests. `SchemaLockTests.TheLockHoldsExactlyTheReleasedSteps` fails for each provider with
    "Release '<version>' is not in the lock yet. Append these lines to the lock:" and the lines.
-3. Append those lines, as printed, to each provider's `Schema/schema.lock`, and run the tests again.
+4. Append those lines, as printed, to each provider's `Schema/schema.lock`, and run the tests again.
    A lock line is `<release> <plan>/<step> <sha256 deploy> <sha256 verify> <sha256 rollback>`: the
    lower-case SHA-256 of each script's UTF-8 text with LF line endings, for every step of the release,
    its marker step included. Blank lines and lines starting with `#` are ignored.
-4. At the first release only, update the tests that state the package has no release yet
-   (`SchemaManifestTests.TheManifestListsTodaysStepsAsUnreleasedPlans` and
-   `GetSchemaUpgradeScriptsListsTheStepsInManifestOrder`, and the `BeforeTheFirstRelease…` tests of
-   `SchemaMigrationTests`).
+5. Update the tests that list today's releases: `SchemaManifestTests.TheManifestListsTodaysReleasesAndSteps`
+   and `GetSchemaUpgradeScriptsListsTheStepsInManifestOrder` (each release's plans, its marker step and
+   its schema version) and `TheEmbeddedResourcesAreExactlyTheStepsFiles` (the release's marker files).
+   The tests of a package with no release, such as the `BeforeTheFirstRelease…` tests of
+   `SchemaMigrationTests`, build their own manifest or release list, and need no change.
 
 A package version that changes no schema gets no schema release: its packages need the last release.
 A release always holds at least one plan.
@@ -187,9 +211,10 @@ correct: a package version that changes no schema ships the last schema release.
 **The release pack.** `dotnet pack -p:SchemaRelease=true` of either provider package fails while the
 provider embeds a schema step that its `Schema/schema.lock` does not list, naming those steps. The check
 is an MSBuild target, `src/SchemaReleaseGuard.targets`, imported by both provider projects and run
-before the package's `.nuspec` is generated: it reads the embedded `Schema/<plan>/<step>.deploy.sql`
-resources and the lock as files, and loads nothing that was built. A step missing from the lock is an
-unreleased one, since the lock lists exactly the released steps (`SchemaLockTests`) and the embedded
+before the package's `.nuspec` is generated: it reads the embedded deploy resources (a plan's
+`Schema/plans/<plan>/<step>.deploy.sql`, which names the step `<plan>/<step>`, and a release's
+`Schema/releases/<release>/schema-release.deploy.sql`, which names its marker step) and the lock as
+files, and loads nothing that was built. A step missing from the lock is an unreleased one, since the lock lists exactly the released steps (`SchemaLockTests`) and the embedded
 steps are exactly the manifest's (`SchemaManifestTests`); the tests stay the authority. Without the
 property, packing is not checked. The migration packages (`.DbUp`) hold no schema of their own and are
 not checked: each depends on its provider's package.
@@ -221,11 +246,13 @@ schema release before the newest. See "Applying the schema" below for how they a
 - **A released step never changes.** `SchemaLockTests` fails when a released step's SQL no longer has
   its locked hashes, when a released step is missing from the lock, disappeared from the manifest,
   moved to another release or runs in another order, and when the lock holds a release the manifest
-  does not list. Never edit a locked line.
+  does not list. Never edit a locked line. A release's marker files are released steps too: never edit
+  or regenerate them, and change the `ReleaseMarker` template only for releases still to come (the
+  release-markers command never overwrites a file).
 - **A fix is a corrective plan**: a new plan in a later release, never an edit of a released step.
-- **D30's rule ends.** Until the first release, schema changes went into the unreleased plans, edited
-  in place, and every pre-release database had to be recreated. From the first release on, every
-  schema change is a new plan.
+- **D30's rule ended with release 0.1.0, the first.** Until then, schema changes went into the
+  unreleased plans, edited in place, and every pre-release database had to be recreated. From 0.1.0 on,
+  every schema change is a new plan, and an existing database is migrated forward, never recreated.
 - **Versioning.** A schema change bumps at least the provider package's minor version. A change that
   the old code cannot run against bumps the major version.
 - **The deployment order.** For a change that the old code cannot run against, stop every old host,
@@ -290,7 +317,7 @@ precondition (`ISchemaReleaseMarker.Precondition`) raises an error unless the da
 `afterRelease`, or, for a new database, unless it records no release (on PostgreSQL the
 `schedulingSchema` table is missing or empty; on SQLite, which cannot read a table that may not exist
 in one statement, it is missing). A file run on a database at another release therefore stops before
-any step commits. It holds released steps only, so before the first release it holds no step. Run it with a client that stops at the first error, so the failed step rolls back and nothing
+any step commits. It holds released steps only: a plan no release has shipped is never in it. Run it with a client that stops at the first error, so the failed step rolls back and nothing
 after it runs: `psql -v ON_ERROR_STOP=1 -f <file>` on PostgreSQL, the `sqlite3` shell with `-bail` (or
 `.bail on`) on SQLite. Never run it through Microsoft.Data.Sqlite's `ExecuteNonQuery`, which would
 discard the errors of every statement after the first one that returns rows. Such a database has no
@@ -305,5 +332,6 @@ files ready-made, for both providers: `pug-schedula-<provider>-<version>.sql` fo
 reads the release that the `schedulingSchema` table records, however the database was migrated, and
 fails the host's start when the database is behind the release the provider package needs, ahead of
 it, or cannot be read (its message advises on the connection when the database cannot be reached, and
-on the database user's grants and the schema otherwise). Before the package's first release there is nothing to check a database
-against, so a database that records no release passes. D36 describes the check.
+on the database user's grants and the schema otherwise). Every package from 0.1.0 on carries a release,
+so a database that records no release is behind it; only a package with no release, as before 0.1.0
+shipped, passes such a database, having nothing to check it against. D36 describes the check.
