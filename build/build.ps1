@@ -16,8 +16,9 @@
 # identify decides what a git ref builds and writes it to the workflow's outputs (GITHUB_OUTPUT): the
 # tag schedula-v<X.Y.Z> releases X.Y.Z, the tag schedula-pre-v<X.Y.Z> the pre-release
 # X.Y.Z-pre.<UTC stamp>, and any other ref (a dry run, a local run) builds <Version>-dev.<UTC stamp> and
-# releases nothing. A tag's X.Y.Z must equal <Version>, its commit must be on the main branch of the
-# remote 'origin', and its GitHub release must not be published yet. Only a release tag builds with
+# releases nothing. A tag's X.Y.Z must equal <Version>, its GitHub release must not be published yet, and
+# its commit must be on the main branch of the remote 'origin' (a release tag), or on the release branch
+# release/X.Y.Z or on main (a pre-release tag). Only a release tag builds with
 # -SchemaRelease, unless -SchemaRelease asks a dry run to, which then builds <Version> itself, as the
 # release tag would (it still publishes nothing).
 #
@@ -348,16 +349,28 @@ function Resolve-BuildIdentity
 	}
 }
 
-# Release and pre-release tags go on the main branch, after develop is merged into it (RELEASING.md).
-# The commit being built (HEAD, the tagged commit in the workflow) must be on origin's main, fetched
-# afresh. The workflow checks out the whole history (fetch-depth: 0), which the ancestry check needs.
-function Assert-OnMain
+# A release tag goes on the main branch, after the release branch release/X.Y.Z is merged into it. A
+# pre-release tag goes on the release branch itself, so fixes can still be made there before it merges
+# into main (RELEASING.md). The commit being built (HEAD, the tagged commit in the workflow) must be on
+# the branch its tag kind requires, fetched afresh from the remote 'origin'. A pre-release tag's commit
+# is also accepted on origin's main: re-running a failed pre-release run after the release branch was
+# deleted (as the release's last step does) must still pass. The workflow checks out the whole history
+# (fetch-depth: 0), which the ancestry check needs.
+function Assert-OnAllowedBranch
 {
 	param( [Parameter( Mandatory )] [string] $Tag )
 
+	if( $Tag -notmatch $script:TagPattern )
+	{
+		throw "tag '$Tag' is not schedula-v<X.Y.Z> or schedula-pre-v<X.Y.Z>"
+	}
+
+	$isPrerelease = [bool] $Matches['pre']
+	$releaseBranch = "release/$( $Matches['version'] )"
+
 	if( ( Invoke-Native -FilePath 'git' -Capture -ReadOnly -Arguments @( '-C', $script:RepoRoot, 'rev-parse', '--is-shallow-repository' ) ) -eq 'true' )
 	{
-		throw "the repository is a shallow clone, so whether tag '$Tag' is on main cannot be checked; check it out with its whole history (actions/checkout's fetch-depth: 0)"
+		throw "the repository is a shallow clone, so whether tag '$Tag' is on its branch cannot be checked; check it out with its whole history (actions/checkout's fetch-depth: 0)"
 	}
 
 	try
@@ -367,20 +380,48 @@ function Assert-OnMain
 	}
 	catch
 	{
-		throw "the main branch of the remote 'origin' could not be fetched ($( $_.Exception.Message )); release tags go on main, so origin must have one"
+		throw "the main branch of the remote 'origin' could not be fetched ($( $_.Exception.Message )); tags go on main or on a release branch, so origin must have main"
+	}
+
+	$candidates = @( 'main' )
+
+	if( $isPrerelease )
+	{
+		# The release branch may not exist on the remote (never pushed, or deleted after the release), which
+		# is not an error by itself: the commit is still accepted on main. Only "on neither" fails.
+		$null = & git -C $script:RepoRoot fetch --quiet --no-tags origin "+refs/heads/${releaseBranch}:refs/remotes/origin/$releaseBranch" 2>&1
+
+		if( $LASTEXITCODE -eq 0 )
+		{
+			$candidates = @( $releaseBranch, 'main' )
+		}
+		else
+		{
+			Write-Host "the remote 'origin' has no branch $releaseBranch; only origin/main is accepted"
+		}
 	}
 
 	$commit = Get-Commit
 
-	# exit code 0: an ancestor of origin/main (or its tip); 1: not one; anything else: an error
-	& git -C $script:RepoRoot merge-base --is-ancestor $commit 'refs/remotes/origin/main'
-
-	switch( $LASTEXITCODE )
+	foreach( $branch in $candidates )
 	{
-		0 { Write-Host "commit $commit is on origin/main" }
-		1 { throw "tag '$Tag' is on commit $commit, which is not on origin/main; merge develop into main and tag main (RELEASING.md)" }
-		default { throw "git merge-base exited with code $LASTEXITCODE while checking that $commit is on origin/main" }
+		# exit code 0: an ancestor of the branch (or its tip); 1: not one; anything else: an error
+		& git -C $script:RepoRoot merge-base --is-ancestor $commit "refs/remotes/origin/$branch"
+
+		switch( $LASTEXITCODE )
+		{
+			0 { Write-Host "commit $commit is on origin/$branch"; return }
+			1 { }
+			default { throw "git merge-base exited with code $LASTEXITCODE while checking that $commit is on origin/$branch" }
+		}
 	}
+
+	if( $isPrerelease )
+	{
+		throw "tag '$Tag' is on commit $commit, which is on neither origin/$releaseBranch nor origin/main; pre-release tags go on the release branch $releaseBranch (RELEASING.md)"
+	}
+
+	throw "tag '$Tag' is on commit $commit, which is not on origin/main; release tags go on main: merge the release branch $releaseBranch into main and tag main (RELEASING.md)"
 }
 
 # A tag publishes to nuget.org, so the variables that publishing needs must be set before anything is
@@ -869,7 +910,7 @@ switch( $Stage )
 		if( $identity.release )
 		{
 			Assert-PublishingVariables -Tag $identity.tag
-			Assert-OnMain -Tag $identity.tag
+			Assert-OnAllowedBranch -Tag $identity.tag
 			Assert-ReleaseNotPublished -Tag $identity.tag
 
 			if( $identity.prerelease )

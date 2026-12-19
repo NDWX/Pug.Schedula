@@ -227,7 +227,9 @@ checks a release commit merged into `main` before the commit is tagged. Locally,
 -Stage test -SchemaRelease` does the same. The build script builds the tests and the packages once, in
 that mode, so the tests' mode and the pack's always agree. A pre-release tag (`schedula-pre-v<X.Y.Z>`),
 continuous integration and any other dry run build without it: unreleased plans are allowed in a
-pre-release, and its GitHub release attaches no SQL file.
+pre-release, and its GitHub release attaches no SQL file. A database migrated by a pre-release that
+carries an unreleased plan is disposable, like a development database: the plan may still be edited
+before the release, and the migration journal would not run the edited form.
 
 **The releases' order.** In every build, not only a release build, the manifest refuses a release whose
 name is not a later version than the release before it, in semantic versioning's precedence (`0.2.0-beta.2`

@@ -9,8 +9,9 @@ name: Release
 #                          workflow artifact, publishes nothing (even when dispatched from a tag); with
 #                          the schema-release input it builds <Version> itself as a release tag would,
 #                          SQL files included, and still publishes nothing
-# The tag's X.Y.Z must equal <Version> in Directory.Build.props, the tag must be on main, and its GitHub
-# release must not be published yet. Only the 'release' environment's protection gates the push to
+# The tag's X.Y.Z must equal <Version> in Directory.Build.props, a release tag's commit must be on main (a
+# pre-release tag's on the release branch release/X.Y.Z or on main), and its GitHub release must not be
+# published yet. Only the 'release' environment's protection gates the push to
 # nuget.org (RELEASING.md, One-time setup). To finish a failed run, use "Re-run failed jobs": "Re-run all
 # jobs" builds again. Everything but the plumbing lives in build/build.ps1; see RELEASING.md.
 on:
@@ -34,7 +35,8 @@ concurrency:
 
 jobs:
   # What is being built, decided once so every job agrees, including the pre-release stamp. A tag whose
-  # version differs from <Version>, that is not on main, whose GitHub release is already published, or
+  # version differs from <Version>, that is not on its branch (main for a release tag, the release branch or main for a
+  # pre-release tag), whose GitHub release is already published, or
   # that cannot be published (NUGET_USER unset, a release version already on nuget.org from another
   # commit, a pre-release of a released X.Y.Z or of a commit that already has one) fails here, before
   # anything is built. The run's token, with the workflow's 'contents: read', can see published releases,
@@ -48,7 +50,7 @@ jobs:
       tag: ${{ steps.identify.outputs.tag }}
       schema-release: ${{ steps.identify.outputs.schema_release }}
     steps:
-      # the whole history, so that identify can check that the tagged commit is on main
+      # the whole history, so that identify can check that the tagged commit is on its branch
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0

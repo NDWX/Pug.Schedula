@@ -3,7 +3,7 @@
 While Pug.Schedula is at 0.x, every package shares one version: `<Version>` in the root
 `Directory.Build.props` (decision D37 in `docs/DECISIONS.md`). Each package depends on the other
 Pug.Schedula packages at exactly that version, so a host cannot mix packages of two releases. You start a
-release by pushing a tag to a commit on `main`. The release workflow (`.github/workflows/release.yml`)
+release by pushing a tag to a commit on `main`; a pre-release is started by a tag on the release branch. The release workflow (`.github/workflows/release.yml`)
 then:
 
 1. checks the tag (its version, its commit, its GitHub release and the publishing settings) before it
@@ -43,11 +43,16 @@ Packages (see [Preview packages](#preview-packages)). A push to any other branch
 
 - **Version check.** The tag's `X.Y.Z` must equal `<Version>`, or the workflow fails before it builds
   anything. `<Version>` is set in the release commit (below); tag that commit.
-- **Tags go on `main`, both kinds.** Release and pre-release tags are put on `main` after the release
-  branch (`release/X.Y.Z`) is merged into it (see
-  [Releasing a version, step by step](#releasing-a-version-step-by-step)). The first job fetches `main`
-  from GitHub and fails when the tagged commit is not on it. To try a change before it reaches `main`,
-  use the previews of `develop` or a dry run instead.
+- **Where a tag goes.** A release tag (`schedula-v`) goes on `main`, after the release branch
+  (`release/X.Y.Z`) is merged into it (see
+  [Releasing a version, step by step](#releasing-a-version-step-by-step)). A pre-release tag
+  (`schedula-pre-v`) goes on the release branch `release/X.Y.Z` itself, so fixes can still be made there
+  before it merges into `main`. The first job fetches `main`, and for a pre-release tag also the release
+  branch, from GitHub, and fails when the tagged commit is not on the branch its tag kind requires. A
+  pre-release tag's commit is also accepted on `main`, so that re-running a failed pre-release run still
+  passes after the release branch was deleted; a missing release branch on GitHub is not an error by
+  itself, only a commit on neither branch is. To try a change before it reaches either branch, use the
+  previews of `develop` or a dry run instead.
 - **A release version is published once.** A `schedula-v` tag fails before it builds anything when its
   version is already on nuget.org from a different commit, as when the tag was moved. Bump `<Version>`
   instead.
@@ -109,8 +114,11 @@ A release tag builds, tests and packs with `-SchemaRelease` (`-p:SchemaRelease=t
   list (`src/SchemaReleaseGuard.targets`);
 - the schema-files stage writes the SQL files for database administrators into the release.
 
-A pre-release tag builds without `-SchemaRelease`: unreleased plans are allowed in a pre-release, which
-ships no SQL file. A dry run builds without it too, unless asked to build as a release (see
+A pre-release tag builds without `-SchemaRelease`: it carries no SQL files for database administrators,
+and it succeeds whether or not schema plans are unreleased (only `SchemaLockTests` applies: the released
+steps must match `Schema/schema.lock`). A database migrated by a pre-release that carries an unreleased
+plan is disposable, like a development database: the plan may still be edited before the release, and the
+migration journal would not run the edited form. A dry run builds without it too, unless asked to build as a release (see
 [Dry run](#dry-run)).
 
 The manifest itself refuses, in every build, schema release names that are not later versions than the
@@ -127,7 +135,7 @@ merging into `develop` without changing what the release ships. The release bran
 1. **Create the release branch** `release/X.Y.Z` from `develop`, and push it. A release needs no issue.
 2. **The release commit, on the release branch:**
    - `<Version>` in `Directory.Build.props` is the release's `X.Y.Z`. It normally already is, since
-     `develop` was bumped past the previous release (step 6).
+     `develop` was bumped past the previous release (step 7).
    - When the release ships schema changes, in both providers' `ScheduleStoreSchema.cs` move every
      unreleased plan, in order, into a new `new SchemaRelease( "X.Y.Z", new[] { … } )` at the end of the
      releases. Then write the release's marker files with
@@ -146,9 +154,17 @@ merging into `develop` without changing what the release ships. The release bran
      plan is unreleased or a lock line is missing.
 
    Fixes found while stabilising the release also go on the release branch, not on `develop`.
-3. **Merge the release branch into `main`** through a pull request from `release/X.Y.Z` into `main`.
-4. **Publish the release from `main`:**
-   1. Optionally, a dry run on `main` with *build as a release* ticked (see [Dry run](#dry-run)).
+3. **Dry run the release branch as a release.** Before merging, run the release workflow by hand
+   (*Actions → Release → Run workflow*) on the release branch `release/X.Y.Z`, with the `schema-release`
+   input ticked (see [Dry run](#dry-run)). That dry run builds `<Version>` in release mode, runs the
+   release-only checks and writes the SQL files for database administrators, and publishes nothing. A
+   failure is fixed on the release branch, and the dry run is repeated.
+   Optionally, tag the release branch `schedula-pre-vX.Y.Z` to publish a pre-release from it (see
+   [Tags](#tags)).
+4. **Merge the release branch into `main`** through a pull request from `release/X.Y.Z` into `main`.
+5. **Publish the release from `main`:**
+   1. Optionally, a dry run on `main` with *build as a release* ticked, to confirm the merge changed
+      nothing (see [Dry run](#dry-run)).
    2. Tag `main` and push the tag:
 
       ```sh
@@ -161,14 +177,14 @@ merging into `develop` without changing what the release ships. The release bran
       GitHub release follows. If a job fails, fix the cause and use *Re-run failed jobs* (see
       [Tags](#tags)).
    4. Publish the draft on GitHub after reading it.
-5. **Merge the release branch back into `develop`** through a pull request (the ruleset of `develop`
+6. **Merge the release branch back into `develop`** through a pull request (the ruleset of `develop`
    requires one), so `develop` gets the release commit and every stabilisation fix. When `develop` moved
    on meanwhile, resolve the conflicts in that pull request.
-6. **Bump `<Version>` on `develop` past the release** (to the next version you expect to release, such as
-   `X.Y+1.0`), with `plugin.json` in the same commit, after the merge of step 5, so the bump and the
+7. **Bump `<Version>` on `develop` past the release** (to the next version you expect to release, such as
+   `X.Y+1.0`), with `plugin.json` in the same commit, after the merge of step 6, so the bump and the
    release branch do not conflict. Until then the previews of `develop` are not pushed: the push stage
    skips them with a warning, since they would sort before the release on nuget.org.
-7. **Delete the release branch** once both merges are done.
+8. **Delete the release branch** once both merges are done.
 
 ## Dry run
 
@@ -177,7 +193,7 @@ packages as the `packages` workflow artifact. It publishes nothing, even when di
 
 Tick *build as a release* (the `schema-release` input) to build, test and pack `<Version>` itself with
 `-SchemaRelease`, exactly as the release tag will, and to put the SQL files for database administrators
-into the artifact. It still publishes nothing. Run it on `main` after merging the release branch, before
+into the artifact. It still publishes nothing. Run it on the release branch before merging it into `main` (step 3), and optionally on `main` before
 tagging: a release commit that missed a plan or a lock line, or a pack warning that only a stable version
 raises (such as NuGet's NU5104, a stable package depending on a pre-release one, which `-warnaserror`
 makes an error), then fails here instead of in the tag's run. Its artifact holds packages at the release's
@@ -223,7 +239,7 @@ pwsh build/build.ps1 -Stage release -Tag schedula-pre-v0.1.0 -Version 0.1.0-pre.
 ```
 
 - `identify` with a tag reference runs every check a tag's run does: it needs `NUGET_USER` set to any
-  value, fetches `main` from GitHub, fails unless the checked-out commit is on it, and reads the tag's
+  value, fetches `main` (and, for a pre-release tag, the release branch) from GitHub, fails unless the checked-out commit is on the branch its tag kind requires, and reads the tag's
   GitHub release and nuget.org.
 - The test stage needs Docker for the Postgres tests. In a shell started before your account joined the
   `docker` group, run it as `sg docker -c "pwsh build/build.ps1 -Stage test"`.
@@ -282,7 +298,7 @@ package at once: the exact-version dependencies refuse a mix.
 
 ## One-time setup
 
-1. **The `main` branch on GitHub.** Release tags go on `main`, and the `identify` job fails while the
+1. **The `main` branch on GitHub.** Release tags go on `main` (and a pre-release tag's commit may be on it), and the `identify` job fails while the
    repository has no `main` branch on GitHub. Create it from `develop` (or push it) before the first tag.
 2. **Docker Hub login for the tests.** The tested build logs in to Docker Hub before the tests, because
    anonymous pulls are capped per IP address and GitHub's shared runners exhaust the cap. Two repository

@@ -73,8 +73,8 @@ them, so before changing anything that touches the database:
 
 Versions, tags, the release workflow, the preview packages and the one-time setup are described in
 [`RELEASING.md`](RELEASING.md). A release is prepared on a release branch, `release/X.Y.Z`, cut from
-`develop`: the release commit and every fix found while stabilising the release go on it, a pull request
-merges it into `main`, which is tagged, and another merges it back into `develop`, which is then bumped
+`develop`: the release commit and every fix found while stabilising the release go on it (pre-release tags too), a pull request
+merges it into `main`, which gets the release tag, and another merges it back into `develop`, which is then bumped
 past the release. Every package shares one version, `<Version>` in the root
 `Directory.Build.props`; bump the `pug-schedula` plugin's `version` in
 `claude/pug-schedula/.claude-plugin/plugin.json` in the same commit, or the build script fails.

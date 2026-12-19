@@ -26,7 +26,7 @@ Without Docker, `--filter "Category!=Postgres"` runs the rest.
 - **The plugin is versioned with the packages:** `version` in `claude/pug-schedula/.claude-plugin/plugin.json`
   equals `<Version>`; bump both in one commit, or `build/build.ps1` (identify and test stages) fails.
 - **`build/build.ps1`** holds every step; the workflows only call it. Stages: `identify` (a ref's version,
-  release flags and tag; a tag's `X.Y.Z` = `<Version>`, its commit on `origin/main`, `NUGET_USER` set, its
+  release flags and tag; a tag's `X.Y.Z` = `<Version>`, its commit on `origin/main` (a pre-release tag's: on `origin/release/X.Y.Z` or `origin/main`), `NUGET_USER` set, its
   GitHub release not published; a pre-release tag's `X.Y.Z` not released and its commit with no
   pre-release on nuget.org yet), `test` (the gate in Release, built at the version to be packed; records
   `artifacts/build.json`; uncommitted changes fail it on GitHub Actions, warn locally), `pack`
@@ -40,7 +40,7 @@ Without Docker, `--filter "Category!=Postgres"` runs the rest.
   `test` and `pack`: `-Version`, `-PreviewSuffix`, or none (`<Version>-dev.<stamp>`, which `pack` reads
   from the record).
 - **Workflows:** `ci.yml` (every branch push; previews `<Version>-preview.<run>` from `develop` to GitHub
-  Packages) and `release.yml` (tags `schedula-v<X.Y.Z>` / `schedula-pre-v<X.Y.Z>` on `main`; a manual
+  Packages) and `release.yml` (tags `schedula-v<X.Y.Z>` on `main` and `schedula-pre-v<X.Y.Z>` on the release branch `release/X.Y.Z` or `main`; a manual
   run is a dry run) both call `build.yml`, the one job that tests and packs; nuget.org through trusted
   publishing in the `release` environment (protected by required reviewers and a tag-only deployment
   rule, the gate, since the trusted publishing policy ignores the ref), then a draft GitHub release. A

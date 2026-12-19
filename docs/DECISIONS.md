@@ -2184,6 +2184,16 @@ before; a second pull request merges it back into `develop` (the ruleset of `dev
 resolving any conflicts there; only then is `develop` bumped past the release, so the bump and the
 release branch do not conflict. `RELEASING.md` ("Releasing a version, step by step") holds the steps.
 
+**Amended (0.1.0 release; user decision):** pre-release tags go on the release branch `release/X.Y.Z`, so
+fixes can still be made there before it merges into `main`; release tags stay on `main` only. The
+`identify` stage accepts a pre-release tag's commit on `origin/release/X.Y.Z` or on `origin/main` (the
+latter so that re-running a failed pre-release run still passes after the release branch is deleted), and
+a release tag's commit on `origin/main` only. Before the release branch is merged into `main`, the release
+workflow is run by hand on it with the `schema-release` input ticked: that dry run builds `<Version>` in
+release mode and writes the SQL files for database administrators, so a failure is fixed on the release
+branch, and it publishes nothing. A pre-release builds without release mode and succeeds whether or not
+plans are unreleased, so a database migrated by a pre-release carrying an unreleased plan is disposable.
+
 ## D38 — Time zone support on every host (#73)
 
 Every recurrence names its time zone as an IANA identifier (D12, amended in #47), which the scheduler
