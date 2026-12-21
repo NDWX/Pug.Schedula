@@ -210,6 +210,11 @@ merging into `develop` without changing what the release ships. The release bran
       GitHub release follows. If a job fails, fix the cause and use *Re-run failed jobs* (see
       [Tags](#tags)).
    4. Publish the draft on GitHub after reading it.
+   5. Point the Pug marketplace at the release. The marketplace's `pug-schedula` entry, in
+      `.claude-plugin/marketplace.json` of the repository NDWX/claude-code-plugins, installs the plugin
+      from `claude/pug-schedula` at a tag of this repository. Set its `ref` to `schedula-vX.Y.Z` and its
+      `version` to the plugin's `X.Y.Z`, and commit to that repository's `develop` branch. Until then the
+      marketplace keeps installing the plugin from the tag it names, such as a pre-release tag.
 6. **Merge the release branch back into `develop`** through a pull request (the ruleset of `develop`
    requires one), so `develop` gets the release commit and every stabilisation fix. When `develop` moved
    on meanwhile, resolve the conflicts in that pull request.
@@ -255,6 +260,11 @@ versioned with them. **Every `<Version>` bump also bumps the plugin's version:**
 `Directory.Build.props` and `version` in `claude/pug-schedula/.claude-plugin/plugin.json` to the same
 `X.Y.Z` in one commit. `build.ps1`'s `identify` and `test` stages fail when the two differ, so CI catches
 a missed bump and a release tag cannot publish one.
+
+The Pug marketplace (the repository NDWX/claude-code-plugins) lists the plugin pinned to a tag of this
+repository, so a bump on `develop` does not reach the marketplace. Its entry moves to each release's tag
+when the release is published (step 5 of
+[Releasing a version, step by step](#releasing-a-version-step-by-step)).
 
 ## Building locally
 
