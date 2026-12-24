@@ -18,7 +18,7 @@ Design rationale for every major shape lives in [`docs/DECISIONS.md`](https://gi
 | `Pug.Schedula.ExecutionCoordinator.Abstractions` | `IExecutionCoordinator`, the workers' only surface, with its exceptions and security constants. |
 | `Pug.Schedula.Worker.Abstractions` | `IScheduleWorker`, `IScheduleWorkerRegistry` and `WorkerSecurityOperations`, worker management. |
 | `Pug.Schedula` | The facades: `Scheduler` (management), `SchedulingAdministration` (domain settings) and `ExecutionCoordinator` (execution), plus `ScheduleRetention`. |
-| `Pug.Schedula.Data.Abstractions` · `.Data.Dapper` · `.Data.Postgres` · `.Data.SQLite` | Schedule store contract (storage primitives and `UnitsOfWork`), the shared Dapper session, and the Postgres and SQLite providers, each carrying its schema as embedded SQL listed by a manifest. |
+| `Pug.Schedula.Data.Abstractions` · `.Data.Dapper` · `.Data.Postgres` · `.Data.SQLite` | Schedule store contract (storage primitives and `UnitsOfWork`), the shared Dapper session, and the Postgres (PostgreSQL 9.5 or later) and SQLite providers, each carrying its schema as embedded SQL listed by a manifest. |
 | `Pug.Schedula.Data.Schema` | The schema's releases, plans and steps, shared by the providers and the migration packages, and the SQL file for database administrators (`SchemaManifest.Render`). |
 | `Pug.Schedula.Data.Postgres.DbUp` · `.Data.SQLite.DbUp` | Optional: `MigrateSchedulingSchema`, which migrates the store with DbUp in one call. |
 | `Pug.Schedula.Data.Dapper.SchemaValidation` | Optional: `AddScheduleStoreSchemaValidation()`, a start-up check that the database is at the schema release the provider package needs. |
@@ -167,7 +167,9 @@ host may call `IScheduleRetention.RemoveExpiredAsync` itself instead.
 ## Hosting the scheduler
 
 The host registers the schedule store (the only store: execution state lives on its occurrence rows,
-and there is no separate lease provider), then the framework:
+and there is no separate lease provider), then the framework. The Postgres store needs PostgreSQL 9.5
+or later; every release is tested on 9.5 and 17. PostgreSQL 9.5 has had no security fixes since
+February 2021, so prefer a supported version where you can.
 
 ```csharp
 services.AddSingleton<IApplicationData<IDataSession>>(
@@ -468,3 +470,14 @@ dotnet test tests/Pug.Schedula.Tests
 Tests run against real SQLite stores and, through Testcontainers (Docker required; on this
 machine `sg docker -c "dotnet test tests/Pug.Schedula.Tests"`), PostgreSQL. Use
 `--filter "Category!=Postgres"` without Docker.
+
+The Postgres tests run on PostgreSQL 17 (`postgres:17-alpine`) unless the environment variable
+`PUG_SCHEDULA_TEST_POSTGRES_IMAGE` names another image. To run them on PostgreSQL 9.5, the oldest
+supported version:
+
+```sh
+PUG_SCHEDULA_TEST_POSTGRES_IMAGE=postgres:9.5-alpine dotnet test tests/Pug.Schedula.Tests --filter "Category=Postgres"
+```
+
+`build/build.ps1 -Stage test`, which every CI and release build runs, does both: the full test run on
+PostgreSQL 17, then the Postgres tests again on 9.5.

@@ -20,7 +20,7 @@ The host supplies what the library never chooses for itself:
 | Package | For |
 |---|---|
 | `Pug.Schedula.DependencyInjection` | `AddScheduling`, `AddScheduleRetention`, `AddSchedulableJobType`, `AddJobPayloadValidator<T>`. Brings in `Pug.Schedula` (the facades, the clocks, `ResourceQualifiers`), `Pug.Schedula.Abstractions`, `Pug.Schedula.Models` and `Pug.Schedula.Services` (the hosted `ScheduleRetentionService` and `TimeZoneSupportCheckService`, which a host that wires its own hosted services may construct itself) |
-| `Pug.Schedula.Data.Postgres` or `Pug.Schedula.Data.SQLite` | The store, `DapperData` |
+| `Pug.Schedula.Data.Postgres` or `Pug.Schedula.Data.SQLite` | The store, `DapperData`. The Postgres store needs PostgreSQL 9.5 or later |
 | The engine's ADO.NET provider | `Npgsql`, or `Microsoft.Data.Sqlite` (the full package: the SQLite store references only `Microsoft.Data.Sqlite.Core`, so the host supplies the native bundle) |
 | `Pug.Schedula.WebApi` | `MapSchedulingEndpoints`, `MapExecutionCoordinatorEndpoints`, `MapSchedulingAdministrationEndpoints`. Skip it for in-process-only use |
 | `Pug.Schedula.Worker.DependencyInjection` | Workers in this process (`scheduling-workers`) |
@@ -171,7 +171,7 @@ These defaults are copied into each definition and stored with it. Every schedul
   - **not a Pug.Schedula Dapper store** (the registered store's sessions do not implement `IScheduleStoreSchemaSession`): remove the check or register the Postgres or SQLite `DapperData`.
 
   Every package from 0.1.0 on carries a schema release, so a database that records none (never migrated, or created before 0.1.0) is behind. It needs a registered `IApplicationData<IDataSession>` and logging. How the schema is organized and released: `docs/schema-steps.md` in the repository.
-- **Postgres:** Npgsql enlists in the units' `TransactionScope`s itself; don't turn that off (`Enlist=false`). Several hosts may share one Postgres store: a claim picks its candidate with `for update of o, s skip locked`, locking the occurrence and its schedule and passing over any candidate a peer holds, so concurrent claims land on different schedules; only when nothing else is left in a domain does it wait, once, for a schedule row (then the occurrence), the order every waiting unit follows, and the database clock judges every lease.
+- **Postgres:** PostgreSQL 9.5 or later; every release is tested on 9.5 and 17. 9.5 has had no security fixes since February 2021, so prefer a supported version where the host can. Npgsql enlists in the units' `TransactionScope`s itself; don't turn that off (`Enlist=false`). Several hosts may share one Postgres store: a claim picks its candidate with `for update of o, s skip locked`, locking the occurrence and its schedule and passing over any candidate a peer holds, so concurrent claims land on different schedules; only when nothing else is left in a domain does it wait, once, for a schedule row (then the occurrence), the order every waiting unit follows, and the database clock judges every lease.
 - **SQLite:**
   - WAL mode is required. `MigrateSchedulingSchema` sets it (it persists in the file); on a database migrated by hand run `PRAGMA journal_mode=WAL;` once. Every write unit takes the database write lock up front (`BEGIN IMMEDIATE`). In WAL mode, reads block no writer.
   - Writers wait for that lock. Microsoft.Data.Sqlite retries a busy database until the command timeout, `Default Timeout` in the connection string (30 s by default). `PRAGMA busy_timeout` affects only the connection that runs it.

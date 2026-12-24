@@ -45,9 +45,20 @@ namespace Pug.Schedula.Data.Postgres
 		// on a row lock has long passed. Microsecond precision, timestamptz, so it comes back UTC.
 		protected override string CurrentTimeExpression => "clock_timestamp()";
 
-		// to_regclass resolves an unqualified name through the connection's search_path, like the store's
-		// own statements, and folds it to lower case, as the unquoted names of the schema's DDL were; it
-		// answers null, not an error, when no such relation exists.
-		protected override string TableExistsQuery => "select to_regclass( @table ) is not null;";
+		// The catalog, not to_regclass( @table ): Npgsql sends the parameter as text, and PostgreSQL 9.5, the
+		// oldest version the store supports (DECISIONS D39), has only to_regclass( cstring ), so the call
+		// fails there with 42883 (to_regclass( text ) came in 9.6, and a cast to cstring fails on later
+		// versions). For existence the query answers as to_regclass does: it looks only in the schemas of
+		// the connection's search_path that exist (current_schemas( false )), where the store's own
+		// unqualified statements resolve the name, and it folds the name to lower case, as PostgreSQL folded
+		// the unquoted names of the schema's DDL. Like to_regclass it accepts a relation of any kind (pg_class
+		// also holds views, indexes and sequences), deliberately not only tables (relkind 'r'): the question
+		// is whether the unqualified select that follows can resolve the name, and the store never creates
+		// another kind of relation under that name. Should one exist, the select then reads it or fails with
+		// an error naming it, which is closer to the truth than reporting a database with no schema. It
+		// answers false, not an error, when no such relation exists.
+		protected override string TableExistsQuery =>
+			"select exists( select 1 from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace " +
+			"where c.relname = lower( @table ) and n.nspname = any( current_schemas( false ) ) );";
 	}
 }

@@ -2299,6 +2299,70 @@ PowerShell 7.6 (.NET 10), which resolved an IANA name.
   there) is that a host with the check starts and, with app-local ICU, resolves a recent name such as
   `Europe/Kyiv`.
 
+## D39 — PostgreSQL 9.5 as the minimum version (#77)
+
+PostgreSQL 9.5 is a hard requirement for the Postgres schedule store: it must work, and keep working, on
+9.5 as well as on current versions. On 9.5 the opt-in start-up check (`AddScheduleStoreSchemaValidation()`,
+D36) failed: the Postgres session asked whether the `schedulingSchema` table exists with
+`select to_regclass( @table ) is not null;` (the `TableExistsQuery` dialect hook). Npgsql sends the
+parameter as `text`, and `to_regclass` takes `text` only from PostgreSQL 9.6; 9.4 and 9.5 have only
+`to_regclass( cstring )`. On 9.5 the query therefore failed with "42883: function to_regclass(text) does
+not exist", the check reported that it could not read the database's release, and the host did not
+start. A cast of the parameter to `cstring` works on 9.5 but fails on 17, so it is no fix. With a
+literal (`to_regclass( 'schedulingSchema' )`, as in the precondition of the file for database
+administrators, `ReleaseMarker.Precondition`) 9.5 resolves the call, so that file needed no change. The
+260 Postgres tests, run against `postgres:9.5-alpine`, found nothing else in the product: the DbUp
+migration with its advisory lock, the claim's `skip locked` reads, the recursive domain scans, the
+exclusions' `on conflict` insert and retention all work there. Every other failure came from the tests'
+own SQL.
+
+- **The catalog instead of `to_regclass`.** The Postgres `TableExistsQuery` reads `pg_class` joined to
+  `pg_namespace`: `select exists( select 1 from pg_catalog.pg_class c join pg_catalog.pg_namespace n on
+  n.oid = c.relnamespace where c.relname = lower( @table ) and n.nspname = any( current_schemas( false )
+  ) );`. For existence it answers as `to_regclass` does: it looks only in the schemas of the connection's
+  search path that exist (`current_schemas( false )`), where the store's unqualified statements resolve
+  the name, and it folds the name to lower case, as PostgreSQL folded the unquoted names of the DDL.
+  Checked on 9.5 and 17: true for the existing table, false for a missing one, and false once the search
+  path no longer holds the table's schema. Like `to_regclass` it accepts a relation of any kind, not only
+  tables (`relkind = 'r'`): the store never creates another kind of relation under that name, and if one
+  existed, the select that follows would read it or fail with an error naming it, which is closer to the
+  truth than reporting a database with no schema.
+- **The tests' SQL made portable.** The two Postgres `TableExistsAsync` helpers (`SchemaMigrationTests`,
+  `SchemaRenderTests`) used the same `to_regclass( @table )` call; they now share one helper,
+  `PostgresTestServer.TableExistsAsync`, which reads the same catalog, looks up a schema-qualified name
+  (`b.schedule`) in its schema, and accepts tables only, since a test asserting that a step created a
+  table means a table. The test server dropped a database with `drop database … with (force)`, which
+  needs PostgreSQL 13; it now refuses new connections to the database (`alter database … allow_connections
+  false`, from 9.5), ends the database's sessions (`pg_terminate_backend`), then drops it. Refusing
+  connections first means no connection can arrive between the last two statements, and `drop database`
+  waits up to 5 seconds for the signalled sessions to exit. The fixture's lock-wait helper read
+  `pg_stat_activity.wait_event_type`, which 9.6 added (9.5 has the boolean column `waiting`, which 9.6
+  removed); a query naming a missing column fails when it is parsed, so the helper picks its query in C#
+  by the version the server reported when the connection opened (`NpgsqlConnection.PostgreSqlVersion`).
+- **The test server's image is configurable.** `PostgresTestServer` reads the environment variable
+  `PUG_SCHEDULA_TEST_POSTGRES_IMAGE`, `postgres:17-alpine` when it is unset or blank.
+- **Enforced by the build.** `build/build.ps1`'s test stage, after the full test run, runs the Postgres
+  tests a second time (`--filter Category=Postgres`, on the same build) with the variable set to
+  `$script:MinimumPostgresImage` (`postgres:9.5-alpine`) for that run only, before it writes the build
+  record, so a failure on 9.5 leaves nothing to pack. Every CI build and every release build runs the
+  stage, so both check the requirement; the workflows still only call the script (D37), and the Docker Hub
+  login of `build.yml` covers the extra image. The claim's measurement harness
+  (`benchmarking/Pug.Schedula.ClaimMeasurement`) stays on PostgreSQL 17: it measures and claims no
+  support.
+- **Risks.** PostgreSQL 9.5 has had no security fixes since February 2021, so the documentation
+  (`README.md`, the `scheduling-host` skill) recommends a supported version where a host can use one.
+  Npgsql tests only against supported PostgreSQL versions, so a later Npgsql major version (the DbUp
+  adapter and the tests use 10.0.3; a host picks its own) could break 9.5 without notice; the 9.5 run
+  catches that for the version this repository uses, not for a host's newer one. New SQL, in the store, in
+  a schema step (`docs/schema-steps.md`, rule 9) or in the tests, must avoid what came after 9.5, for
+  example: `to_regclass( text )` with a parameter, `current_setting( name, missing_ok )`,
+  `alter table … add column if not exists`, `pg_blocking_pids` and `pg_stat_activity.wait_event_type`
+  (9.6); identity columns, declarative partitioning and `pg_stat_activity.backend_type` (10); covering
+  indexes (`include`) and procedures (11); stored generated columns, `with … as materialized` and
+  `reindex concurrently` (12); `drop database … with (force)` and a built-in `gen_random_uuid()` (13).
+  What a version-dependent test needs is chosen in C# by the server's version, as the lock-wait helper
+  does.
+
 ## Verification conventions
 
 Completion gate: `dotnet build Pug.Schedula.slnx -warnaserror -m:1` clean **and**
@@ -2306,8 +2370,10 @@ Completion gate: `dotnet build Pug.Schedula.slnx -warnaserror -m:1` clean **and*
 scheduler, worker groups, migration) are generic over fixture interfaces and run against both
 providers: SQLite (a temporary database per fixture, migrated by the SQLite DbUp adapter,
 `MigrateSchedulingSchema`, which sets WAL mode; the busy timeout in the connection string) and
-PostgreSQL via Testcontainers (one `postgres:17-alpine` container per test run, a database per
-fixture migrated by the Postgres DbUp adapter; D36). The Postgres classes carry `[Trait( "Category", "Postgres" )]`
+PostgreSQL via Testcontainers (one `postgres:17-alpine` container per test run, or the image the
+environment variable `PUG_SCHEDULA_TEST_POSTGRES_IMAGE` names, a database per fixture migrated by the
+Postgres DbUp adapter; D36, D39). `build/build.ps1`'s test stage also runs the Postgres classes on
+`postgres:9.5-alpine`, the oldest supported version (D39). The Postgres classes carry `[Trait( "Category", "Postgres" )]`
 and need Docker (on this machine: `sg docker -c "dotnet test tests/Pug.Schedula.Tests"`); without
 Docker run `--filter "Category!=Postgres"`. The HTTP/API suites stay on SQLite.
 
@@ -2400,6 +2466,10 @@ Docker run `--filter "Category!=Postgres"`. The HTTP/API suites stay on SQLite.
   being prepared and prints its replacement lock lines, and the build script's test stage compares the
   locks with every release tag (D36 amended: the freeze starts at the release tag) — **implemented,
   awaiting review**.
+- **PostgreSQL 9.5 as the minimum version (#77)** — a stabilisation fix for the 0.1.0 release: the
+  Postgres `TableExistsQuery` reads the catalog instead of `to_regclass( @table )`, the tests' SQL runs on
+  9.5, the test server's image is configurable, and the build script's test stage runs the Postgres
+  tests on 9.5 too (D39) — **implemented, awaiting review**.
 - **Phase 1 COMPLETE.** Carry-over: webhook dispatch (D14, superseded by D19: a webhook is now a
   handler) still deferred.
 - **Phase 2** `Pug.ReportConfigurations` (sub-phases 2a–2e, same shape as this repo).

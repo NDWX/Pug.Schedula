@@ -1,8 +1,9 @@
 name: CI
 
 # Every branch push runs the tested build (build.yml): the completion gate of CLAUDE.md (a warning-free
-# build, then the tests, the Postgres ones in Testcontainers), then the pack of that very build, kept as
-# the run's 'packages' artifact. Everything but the workflow plumbing lives in build/build.ps1, so a
+# build, then the tests, the Postgres ones in Testcontainers, then the Postgres tests again on PostgreSQL
+# 9.5, the oldest supported version), then the pack of that very build, kept as the run's 'packages'
+# artifact. Everything but the workflow plumbing lives in build/build.ps1, so a
 # developer can run each step locally.
 #
 # A push to develop builds and packs the packages as <Version>-preview.<run number> and pushes them to
