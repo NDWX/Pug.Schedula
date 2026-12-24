@@ -43,17 +43,25 @@ public sealed class PostgresScheduleDatabaseFixture : IScheduleDatabaseFixture, 
 	}
 
 	// Polls pg_stat_activity for a backend of this database waiting on a lock (a row lock shows as a
-	// wait on a transaction or a tuple, of type 'Lock'). The database belongs to one test class, whose
+	// wait on a transaction or a tuple, a heavyweight lock). The database belongs to one test class, whose
 	// tests run one at a time, so a waiter is the test's own. The loop ends at the first waiter seen, or
 	// when bound passes (the delay then throws).
+	// The column depends on the server's version (DECISIONS D39): from 9.6 a lock wait is wait_event_type
+	// 'Lock'; 9.5 has only the boolean column waiting, which 9.6 removed. A query naming a column the
+	// server lacks fails when it is parsed, whatever its other conditions, so the query is chosen here,
+	// once, by the version the server reported when the connection opened.
 	public async Task<bool> WaitUntilAUnitWaitsForALockAsync( TimeSpan bound )
 	{
 		using CancellationTokenSource timeout = new( bound );
 		await using NpgsqlConnection connection = new( _connectionString );
 
-		while( await connection.ExecuteScalarAsync<long>(
-						"select count(*) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock';" ) ==
-				0 )
+		await connection.OpenAsync( timeout.Token );
+
+		string waiting = connection.PostgreSqlVersion >= new Version( 9, 6 )
+			? "select count(*) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock';"
+			: "select count(*) from pg_stat_activity where datname = current_database() and waiting;";
+
+		while( await connection.ExecuteScalarAsync<long>( waiting ) == 0 )
 			await Task.Delay( TimeSpan.FromMilliseconds( 10 ), timeout.Token );
 
 		return true;

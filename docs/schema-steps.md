@@ -141,6 +141,12 @@ the marker's preconditions keep the rules before a second release ships.
 8. **A statement that cannot run in a transaction** (such as Postgres's `create index concurrently`)
    goes in a step of its own, and needs support from the adapters first: today the DbUp adapters and
    the file for database administrators run every step in a transaction, so such a step would fail.
+9. **On PostgreSQL, a step runs on 9.5**, the oldest version the store supports (DECISIONS D39): its
+   deploy, verify and rollback use nothing that a later version added, such as identity columns (10),
+   stored generated columns (12), `alter table … add column if not exists` or `to_regclass` with a
+   text argument (9.6; `to_regclass` with a literal and the `'<index>'::regclass` cast of rule 2 work on
+   9.5). `build/build.ps1`'s test stage migrates the test databases on PostgreSQL 9.5 as well as 17 and
+   runs the Postgres tests there, so a step that needs a later version fails the build.
 
 ## Adding a plan in a branch
 

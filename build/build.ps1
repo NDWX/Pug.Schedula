@@ -32,7 +32,9 @@
 # branch's previews), and <Version>-dev.<UTC stamp> otherwise, so that a build on any other branch or
 # machine can never be mistaken for the release of <Version>. The Postgres tests start PostgreSQL in
 # Testcontainers and need Docker; in a shell started before the account joined the docker group, run the
-# script through `sg docker -c "pwsh build/build.ps1 -Stage test"`. Once the tests pass, the stage
+# script through `sg docker -c "pwsh build/build.ps1 -Stage test"`. After the full run, against
+# PostgreSQL 17, the stage runs the Postgres tests a second time against PostgreSQL 9.5, the oldest
+# version the Postgres store supports ($script:MinimumPostgresImage). Once the tests pass, the stage
 # records what it built (the version, -SchemaRelease, the commit, and whether the working tree had
 # uncommitted changes) in <artifacts>/build.json. Uncommitted changes fail the stage on GitHub Actions,
 # where the build must be exactly the commit, and only warn locally, so that a change can be tried
@@ -136,6 +138,12 @@ $script:NuGetOrg = 'https://api.nuget.org/v3/index.json'
 # schedula-v1.2.3 is a release; schedula-pre-v1.2.3 a pre-release. At 1.0 each version line gets a
 # prefix of its own (schedula_server-v and so on), which the underscore keeps out of these patterns.
 $script:TagPattern = '^schedula(?<pre>-pre)?-v(?<version>\d+\.\d+\.\d+)$'
+
+# The oldest PostgreSQL the Postgres schedule store supports (DECISIONS D39). The test stage runs the
+# Postgres tests a second time against this image, after the full run against the tests' default
+# (PostgreSQL 17), so a store or test change that needs a later PostgreSQL fails the build. The tests read
+# the image from the environment variable PUG_SCHEDULA_TEST_POSTGRES_IMAGE (PostgresTestServer).
+$script:MinimumPostgresImage = 'postgres:9.5-alpine'
 
 # The variables a tag build needs in order to publish: the nuget.org profile that trusted publishing logs
 # in as. identify fails on any tag, release or pre-release, while one is missing, before anything is built.
@@ -1051,7 +1059,8 @@ switch( $Stage )
 
 	# The completion gate (CLAUDE.md): the plugin and package versions agree, the schema locks still hold
 	# what every release tag shipped (Assert-ShippedSchemaLocks), the solution builds without warnings,
-	# then the tests pass, the Postgres ones against a Testcontainers container (Docker required). The solution is built at the version the pack stage packs, and the tests run on that
+	# then the tests pass, the Postgres ones against a Testcontainers container (Docker required), and then
+	# the Postgres tests pass again on the oldest supported PostgreSQL ($script:MinimumPostgresImage). The solution is built at the version the pack stage packs, and the tests run on that
 	# build (--no-build), so the packages hold exactly what the tests ran. The record of an earlier build
 	# is removed first, so a failed build or test run leaves nothing to pack.
 	'test'
@@ -1087,6 +1096,22 @@ switch( $Stage )
 
 		Invoke-Native -FilePath 'dotnet' -Arguments ( @( 'build', $script:Solution, '-warnaserror' ) + $versionArguments )
 		Invoke-Native -FilePath 'dotnet' -Arguments ( @( 'test', $script:TestProject, '--no-build' ) + $versionArguments )
+
+		# The Postgres tests again, on the oldest PostgreSQL the store supports, before the record is
+		# written, so a failure there leaves nothing to pack. The variable is set for this run only: the
+		# caller's value, or its absence, is restored afterwards, failed run or not.
+		$postgresImage = $env:PUG_SCHEDULA_TEST_POSTGRES_IMAGE
+
+		try
+		{
+			$env:PUG_SCHEDULA_TEST_POSTGRES_IMAGE = $script:MinimumPostgresImage
+			Invoke-Native -FilePath 'dotnet' -Arguments (
+				@( 'test', $script:TestProject, '--no-build', '--filter', 'Category=Postgres' ) + $versionArguments )
+		}
+		finally
+		{
+			$env:PUG_SCHEDULA_TEST_POSTGRES_IMAGE = $postgresImage
+		}
 
 		$null = New-Item -ItemType Directory -Force -Path $artifacts
 		[ordered]@{ version = $buildVersion; schemaRelease = [bool] $SchemaRelease; commit = $commit; dirty = $dirty } |

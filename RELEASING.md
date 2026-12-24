@@ -26,8 +26,9 @@ Every step lives in `build/build.ps1`, so each one also runs on a workstation (s
 `.github/workflows/build.yml`, which the release workflow calls too:
 
 - `build/build.ps1 -Stage test`: a Release build of `Pug.Schedula.slnx` with `-warnaserror`, then
-  `tests/Pug.Schedula.Tests` on that build, the Postgres tests against a Testcontainers PostgreSQL
-  (Docker is present on the GitHub runner);
+  `tests/Pug.Schedula.Tests` on that build, the Postgres tests against a Testcontainers PostgreSQL 17
+  (Docker is present on the GitHub runner), then the Postgres tests again against PostgreSQL 9.5, the
+  oldest version the Postgres store supports (DECISIONS D39);
 - `build/build.ps1 -Stage pack`: that build packed, one package and one symbol package per packable
   project, kept as the run's `packages` artifact.
 
@@ -95,7 +96,8 @@ A release publishes exactly the packages its own tested build packed, never a re
 packages hold the very assemblies the tests ran:
 
 - The test stage builds the solution at the full version being released (`-p:Version=<version>`), runs
-  the tests on that build (`dotnet test --no-build`), and only when they pass records what it built in
+  the tests on that build (`dotnet test --no-build`), then the Postgres tests on PostgreSQL 9.5, and only
+  when they pass records what it built in
   `artifacts/build.json`: the version, whether it was a release build (`-SchemaRelease`), the commit,
   and whether the working tree held uncommitted changes. On GitHub Actions uncommitted changes fail the
   stage, so a published package is always exactly its commit.

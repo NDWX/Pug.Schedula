@@ -401,11 +401,6 @@ public class PostgresSchemaRenderApplyTests : SchemaRenderApplyTests
 		await command.ExecuteNonQueryAsync();
 	}
 
-	// Table names are unquoted, so to_regclass folds them to lower case as the DDL did.
-	protected override async Task<bool> TableExistsAsync( string connectionString, string table )
-	{
-		await using NpgsqlConnection connection = new( connectionString );
-
-		return await connection.ExecuteScalarAsync<bool>( "select to_regclass( @table ) is not null;", new { table } );
-	}
+	protected override Task<bool> TableExistsAsync( string connectionString, string table ) =>
+		PostgresTestServer.TableExistsAsync( connectionString, table );
 }
