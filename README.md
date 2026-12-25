@@ -291,6 +291,10 @@ migrated by hand, run `PRAGMA journal_mode = WAL` once) and a busy timeout: unit
 do not block the writer. Set the busy timeout in the connection string with Microsoft.Data.Sqlite's
 `Default Timeout` keyword (seconds), e.g. `Data Source=app.db;Default Timeout=5`; a
 `PRAGMA busy_timeout` run on another connection does not apply to the store's connections.
+A unit waiting for the write lock blocks its thread for up to that timeout: Microsoft.Data.Sqlite's
+asynchronous calls run synchronously, and it waits by polling with `Thread.Sleep`. Waiters are served
+in no particular order. That is acceptable for a single-host store with few workers, the use the SQLite
+store is meant for.
 
 Microsoft.Data.Sqlite 10.0.0 pulls in SQLitePCLRaw 2.1.11, which carries a vulnerability advisory
 (NU1903). Reference `SQLitePCLRaw.bundle_e_sqlite3` 3.0.3 or later in the host, as the tests do.
