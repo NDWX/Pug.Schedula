@@ -2470,6 +2470,14 @@ Docker run `--filter "Category!=Postgres"`. The HTTP/API suites stay on SQLite.
   Postgres `TableExistsQuery` reads the catalog instead of `to_regclass( @table )`, the tests' SQL runs on
   9.5, the test server's image is configurable, and the build script's test stage runs the Postgres
   tests on 9.5 too (D39) — **implemented, awaiting review**.
+- **Flaky tests on a starved thread pool (#79)** — a stabilisation fix for the 0.1.0 release, tests and
+  documentation only: the SQLite write-unit test holds the write lock with a blocking sleep, as
+  production units hold it; the concurrent-transitions test starts its window once every loop runs; the
+  beat-cap test asserts on the gaps between renewals instead of a count over a fixed time; the worker
+  tests that count attempts within a claim's window use a 1.5 s window instead of 0.5 s, and the
+  identity test waits for a renewal instead of a fixed time; the README, the `scheduling-host` skill and
+  `CLAUDE.md` note that a unit waiting for SQLite's write lock blocks a thread, up to the connection's
+  `Default Timeout` — **implemented, awaiting review**.
 - **Phase 1 COMPLETE.** Carry-over: webhook dispatch (D14, superseded by D19: a webhook is now a
   handler) still deferred.
 - **Phase 2** `Pug.ReportConfigurations` (sub-phases 2a–2e, same shape as this repo).

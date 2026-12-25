@@ -143,8 +143,16 @@ public abstract class ScheduleStoreUnitOfWorkTests<TScheduleDatabase>
 
 					int next = current.Attempt + 1;
 
-					// Widens the window between the read and the write a lost update needs.
-					await Task.Delay( 20 );
+					// Widens the window between the read and the write a lost update needs. The sleep
+					// blocks its thread rather than awaiting a timer, as a production unit holds its
+					// locks: on SQLite, every unit waiting for the write lock blocks a thread-pool thread
+					// (Microsoft.Data.Sqlite polls with Thread.Sleep until the connection's Default
+					// Timeout), so a holder that awaited here would need another pool thread to resume
+					// and release the lock while its waiters hold theirs; on a starved pool the waiters
+					// then time out. On Postgres the waiters wait for the row lock inside Npgsql
+					// without holding a thread, and the holder still keeps its row locked across the
+					// sleep.
+					Thread.Sleep( 20 );
 
 					await session.UpdateOccurrenceAsync( current with { Attempt = next } );
 

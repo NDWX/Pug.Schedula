@@ -2813,8 +2813,9 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 		const int dueOccurrences = 15;
 		const int claimers = 6;
 
-		// What bounds the test: every loop below runs until this time has passed, each step of it being
-		// one call, so the test ends within the bound plus the longest call.
+		// What bounds the test: every loop below runs until this time has passed since the last of the
+		// loops started (see WaitUntilEveryLoopRunsAsync), each step of it being one call, so the loops
+		// end within the bound plus the longest call once they all run.
 		TimeSpan duration = TimeSpan.FromSeconds( 3 );
 
 		List<string> schedules = new();
@@ -2835,8 +2836,31 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 		ConcurrentQueue<string> failures = new();
 		RecordingLogger<ExecutionCoordinator> logger = new();
 		int jobs = 0;
-		Stopwatch elapsed = Stopwatch.StartNew();
 		int nextWorker = 0;
+
+		// The window starts only once every loop runs, not when the test launches them: the loops go
+		// through Task.Run, and on a starved thread pool (a small CI runner, other test classes running
+		// in parallel, SQLite's waits for its write lock each blocking a thread) the last of them may
+		// start seconds after the first. A window started at the launch could then be over before any
+		// loop's first step, and the test would prove nothing ("No claim got a job"). The last loop to
+		// arrive starts the stopwatch, then completes allRunning, which publishes the started stopwatch
+		// to the loops awaiting it. The wait ends when the last loop arrives; Task.Run always starts its
+		// work eventually, so it needs no bound of its own.
+		const int loops = claimers + 1;
+		Stopwatch elapsed = new();
+		int arrived = 0;
+		TaskCompletionSource allRunning = new( TaskCreationOptions.RunContinuationsAsynchronously );
+
+		Task WaitUntilEveryLoopRunsAsync()
+		{
+			if( Interlocked.Increment( ref arrived ) == loops )
+			{
+				elapsed.Start();
+				allRunning.SetResult();
+			}
+
+			return allRunning.Task;
+		}
 
 		// A claimer: claims (shared or dedicated, by its index) with a fresh worker number each time, so
 		// it never re-takes its own work, then renews or not, and reports success or failure, or releases
@@ -2846,6 +2870,8 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 			ExecutionCoordinator coordinator = CreateCoordinator(
 					$"run-stress-{index}", SecurityManagerFactory.CreateAlwaysAuthorized( Claimant ), logger: logger );
 			Random random = new( index );
+
+			await WaitUntilEveryLoopRunsAsync();
 
 			while( elapsed.Elapsed < duration )
 			{
@@ -2897,6 +2923,8 @@ public abstract class ExecutionCoordinatorTests<TScheduleDatabase>
 		async Task ManageLoopAsync()
 		{
 			Random random = new( 1000 );
+
+			await WaitUntilEveryLoopRunsAsync();
 
 			while( elapsed.Elapsed < duration )
 			{
