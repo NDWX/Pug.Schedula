@@ -2474,7 +2474,8 @@ Docker run `--filter "Category!=Postgres"`. The HTTP/API suites stay on SQLite.
   documentation only: the SQLite write-unit test holds the write lock with a blocking sleep, as
   production units hold it; the concurrent-transitions test starts its window once every loop runs; the
   beat-cap test asserts on the gaps between renewals instead of a count over a fixed time; the worker
-  tests that count attempts within a claim's window use a 1.5 s window instead of 0.5 s, and the
+  tests that count attempts within a claim's window, and the two replay tests that count executions or
+  claims across a dropped report, use a 1.5 s window instead of 0.5 s, and the
   identity test waits for a renewal instead of a fixed time; the README, the `scheduling-host` skill and
   `CLAUDE.md` note that a unit waiting for SQLite's write lock blocks a thread, up to the connection's
   `Default Timeout` — **implemented, awaiting review**.

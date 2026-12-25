@@ -1272,10 +1272,12 @@ public class ScheduleWorkerTests
 	private static readonly TimeSpan ShortClaim = TimeSpan.FromSeconds( 1 );
 
 	// A claim whose 1.5 s window leaves room for a stalled thread pool, for the tests that count the
-	// worker's attempts within the window: a renewal or report retried after a failure, or a renewal
-	// made at all before the claim lapses. Every such attempt waits for a timer and then for a pool
-	// thread, so a stall longer than ShortClaim's 0.5 s window could lapse the claim before the attempt
-	// a test counts on, failing it although the worker behaved as designed.
+	// worker's attempts within the window (a renewal or report retried after a failure, or a renewal
+	// made at all before the claim lapses), and for the tests that count executions or claims across a
+	// dropped report (the run of the next claim must be reported within its window, or it is executed or
+	// claimed once more). Every such step waits for a timer and then for a pool thread, so a stall longer
+	// than ShortClaim's 0.5 s window could lapse the claim before the step a test counts on, failing it
+	// although the worker behaved as designed.
 	private static readonly TimeSpan StallTolerantClaim = TimeSpan.FromSeconds( 2 );
 
 	// A handler that succeeds after the given time, counting its executions.
@@ -1891,7 +1893,7 @@ public class ScheduleWorkerTests
 		UnrecordedSuccesses store = new();
 
 		// Re-offered as the real coordinator would: the row still names this worker as holder.
-		ClaimedJob job = NewJob( claimDuration: ShortClaim );
+		ClaimedJob job = NewJob( claimDuration: StallTolerantClaim );
 
 		FakeCoordinator coordinator = new( job ) { ReOffer = true };
 
@@ -1984,7 +1986,7 @@ public class ScheduleWorkerTests
 					return new JobOutcome { Successful = false, Error = "failed" };
 				} );
 
-		FakeCoordinator coordinator = new( NewJob( timeout: TimeSpan.FromMilliseconds( 100 ), claimDuration: ShortClaim ) )
+		FakeCoordinator coordinator = new( NewJob( timeout: TimeSpan.FromMilliseconds( 100 ), claimDuration: StallTolerantClaim ) )
 		{
 			ReOffer = true
 		};
