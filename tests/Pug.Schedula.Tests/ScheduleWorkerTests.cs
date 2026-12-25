@@ -67,8 +67,10 @@ public class ScheduleWorkerTests
 		// Claim attempts made by the time of each report attempt, in order.
 		public ConcurrentQueue<int> ClaimsAtReportAttempts { get; } = new();
 
-		// Stopwatch timestamps of every claim attempt and every report attempt, in order.
+		// Stopwatch timestamps of every claim attempt, renewal attempt and report attempt, in order.
 		public ConcurrentQueue<long> ClaimTimes { get; } = new();
+
+		public ConcurrentQueue<long> RenewalTimes { get; } = new();
 
 		public ConcurrentQueue<long> ReportTimes { get; } = new();
 
@@ -133,6 +135,8 @@ public class ScheduleWorkerTests
 
 		public Task<bool> RenewClaimAsync( string run, string claimant, int worker )
 		{
+			RenewalTimes.Enqueue( Stopwatch.GetTimestamp() );
+
 			RenewedBy = ( claimant, worker );
 
 			int renewal = Interlocked.Increment( ref _renewals );
@@ -1002,13 +1006,24 @@ public class ScheduleWorkerTests
 	[Fact]
 	public async Task WorkerClaimsRenewsAndReportsWithItsNumberAndJobType()
 	{
-		FakeCoordinator coordinator = new( NewJob() );
+		TaskCompletionSource renewed = Signal();
 
-		// Holds the run long enough for a heartbeat.
+		FakeCoordinator coordinator = new( NewJob() )
+		{
+			OnRenew = _ =>
+			{
+				renewed.TrySetResult();
+
+				return Task.FromResult( true );
+			}
+		};
+
+		// Holds the run until a heartbeat has renewed it, rather than for a fixed time a stalled
+		// thread pool could let pass without a beat.
 		DelegateJobHandler handler = new(
 				async ( _, _, cancellationToken ) =>
 				{
-					await Task.Delay( TimeSpan.FromMilliseconds( 300 ), cancellationToken );
+					await renewed.Task.WaitAsync( cancellationToken );
 
 					return new JobOutcome { Successful = true };
 				} );
@@ -1256,6 +1271,15 @@ public class ScheduleWorkerTests
 	// LeaseTolerance.
 	private static readonly TimeSpan ShortClaim = TimeSpan.FromSeconds( 1 );
 
+	// A claim whose 1.5 s window leaves room for a stalled thread pool, for the tests that count the
+	// worker's attempts within the window (a renewal or report retried after a failure, or a renewal
+	// made at all before the claim lapses), and for the tests that count executions or claims across a
+	// dropped report (the run of the next claim must be reported within its window, or it is executed or
+	// claimed once more). Every such step waits for a timer and then for a pool thread, so a stall longer
+	// than ShortClaim's 0.5 s window could lapse the claim before the step a test counts on, failing it
+	// although the worker behaved as designed.
+	private static readonly TimeSpan StallTolerantClaim = TimeSpan.FromSeconds( 2 );
+
 	// A handler that succeeds after the given time, counting its executions.
 	private static DelegateJobHandler Counting( Func<int> onStart, TimeSpan? duration = null ) =>
 		new( async ( _, _, cancellationToken ) =>
@@ -1289,7 +1313,7 @@ public class ScheduleWorkerTests
 
 		TaskCompletionSource cancelled = Signal();
 
-		FakeCoordinator coordinator = new( NewJob( claimDuration: ShortClaim ) )
+		FakeCoordinator coordinator = new( NewJob( claimDuration: StallTolerantClaim ) )
 		{
 			OnRenew = _ => Task.FromException<bool>( exception )
 		};
@@ -1306,7 +1330,7 @@ public class ScheduleWorkerTests
 			await cancelled.Task.WaitAsync( Bound );
 
 			// Not before the worker's deadline: ClaimDuration less the tolerance, from the claim.
-			Assert.True( elapsed.Elapsed >= ShortClaim - ScheduleWorker.LeaseTolerance - TimeSpan.FromMilliseconds( 50 ),
+			Assert.True( elapsed.Elapsed >= StallTolerantClaim - ScheduleWorker.LeaseTolerance - TimeSpan.FromMilliseconds( 50 ),
 						$"Claim lost after {elapsed.Elapsed}." );
 
 			// The pump moves on; a lapsed claim is neither reported, released nor a fault.
@@ -1378,7 +1402,7 @@ public class ScheduleWorkerTests
 	{
 		TaskCompletionSource release = Signal();
 
-		FakeCoordinator coordinator = new( NewJob( claimDuration: ShortClaim ) )
+		FakeCoordinator coordinator = new( NewJob( claimDuration: StallTolerantClaim ) )
 		{
 			OnRenew = _ => new TaskCompletionSource<bool>().Task
 		};
@@ -1423,18 +1447,37 @@ public class ScheduleWorkerTests
 	[Fact]
 	public async Task TheBeatIsCappedAtAThirdOfTheWorkersWindow()
 	{
-		// A 2.5 s window: a beat of about 0.83 s, where half the window would be 1.25 s.
-		FakeCoordinator coordinator = new( NewJob( claimDuration: TimeSpan.FromSeconds( 3 ) ) );
+		TimeSpan claimDuration = TimeSpan.FromSeconds( 3 );
 
-		// A HeartbeatInterval far beyond the lease would never renew in time uncapped. Over 5 s, a
-		// third-of-window beat renews five or six times (the fifth at about 4.2 s), a half-window one
-		// at most four.
+		// A 2.5 s window: a beat of about 0.83 s, where half the window would be 1.25 s.
+		TimeSpan window = claimDuration - ScheduleWorker.LeaseTolerance;
+
+		FakeCoordinator coordinator = new( NewJob( claimDuration: claimDuration ) );
+
+		// A HeartbeatInterval far beyond the lease would never renew in time uncapped: the claim would
+		// lapse at the end of its first window, so the 5 s run, twice the window, would not be reported.
 		( _, string result, _ ) = await RunWorkerAsync(
 				coordinator, Registry( Counting( () => 0, TimeSpan.FromSeconds( 5 ) ) ),
 				FastOptions() with { HeartbeatInterval = TimeSpan.FromMinutes( 1 ) } );
 
 		Assert.Equal( RunResults.Succeeded, result );
-		Assert.True( coordinator.Renewals >= 5, $"{coordinator.Renewals} renewal(s)." );
+
+		// The gaps between the claim request and the first renewal, and between consecutive renewals,
+		// show the beat. Each gap is one beat's delay plus whatever the thread pool added, so a stalled
+		// pool lengthens gaps (and drops renewals from a count over a fixed time, which a stall made "4
+		// renewal(s)" on CI) but never shortens one. Hence: no gap is shorter than a third of the window,
+		// less a timer's early firing; and the shortest gap is under half the window, which a beat capped
+		// at half the window could not produce.
+		long[] times = coordinator.ClaimTimes.Take( 1 ).Concat( coordinator.RenewalTimes ).ToArray();
+
+		TimeSpan[] gaps = times.Zip( times.Skip( 1 ), ( earlier, later ) => Stopwatch.GetElapsedTime( earlier, later ) )
+								.ToArray();
+
+		string observed = $"Gaps: {string.Join( ", ", gaps.Select( gap => gap.TotalMilliseconds.ToString( "0" ) + " ms" ) )}.";
+
+		Assert.True( gaps.Length >= 2, observed );
+		Assert.True( gaps.Min() >= window / 3 - TimeSpan.FromMilliseconds( 50 ), observed );
+		Assert.True( gaps.Min() < window / 2, observed );
 	}
 
 	[Theory]
@@ -1745,7 +1788,7 @@ public class ScheduleWorkerTests
 	[InlineData( "network" )]
 	public async Task AReportThatNeverGetsThroughIsDroppedAtTheLeaseDeadline( string failure )
 	{
-		FakeCoordinator coordinator = new( NewJob( claimDuration: ShortClaim ) )
+		FakeCoordinator coordinator = new( NewJob( claimDuration: StallTolerantClaim ) )
 		{
 			OnReport = _ => throw Failure( failure )
 		};
@@ -1761,7 +1804,7 @@ public class ScheduleWorkerTests
 			// The pump polls again only once the report is given up on.
 			await coordinator.ClaimsReachedAsync( 2 ).WaitAsync( Bound );
 
-			Assert.True( elapsed.Elapsed >= ShortClaim - ScheduleWorker.LeaseTolerance - TimeSpan.FromMilliseconds( 50 ),
+			Assert.True( elapsed.Elapsed >= StallTolerantClaim - ScheduleWorker.LeaseTolerance - TimeSpan.FromMilliseconds( 50 ),
 						$"Given up after {elapsed.Elapsed}." );
 
 			Assert.True( coordinator.ReportAttempts > 1 );
@@ -1808,8 +1851,8 @@ public class ScheduleWorkerTests
 		TaskCompletionSource release = Signal();
 
 		// Ignores cancellation, so it is detached and reported TIMED_OUT, past its timeout and well
-		// inside the claim's 0.5 s window.
-		FakeCoordinator coordinator = new( NewJob( timeout: TimeSpan.FromMilliseconds( 100 ), claimDuration: ShortClaim ) )
+		// inside the claim's 1.5 s window.
+		FakeCoordinator coordinator = new( NewJob( timeout: TimeSpan.FromMilliseconds( 100 ), claimDuration: StallTolerantClaim ) )
 		{
 			OnReport = _ => throw Failure( failure )
 		};
@@ -1850,7 +1893,7 @@ public class ScheduleWorkerTests
 		UnrecordedSuccesses store = new();
 
 		// Re-offered as the real coordinator would: the row still names this worker as holder.
-		ClaimedJob job = NewJob( claimDuration: ShortClaim );
+		ClaimedJob job = NewJob( claimDuration: StallTolerantClaim );
 
 		FakeCoordinator coordinator = new( job ) { ReOffer = true };
 
@@ -1943,7 +1986,7 @@ public class ScheduleWorkerTests
 					return new JobOutcome { Successful = false, Error = "failed" };
 				} );
 
-		FakeCoordinator coordinator = new( NewJob( timeout: TimeSpan.FromMilliseconds( 100 ), claimDuration: ShortClaim ) )
+		FakeCoordinator coordinator = new( NewJob( timeout: TimeSpan.FromMilliseconds( 100 ), claimDuration: StallTolerantClaim ) )
 		{
 			ReOffer = true
 		};

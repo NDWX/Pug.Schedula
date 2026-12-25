@@ -3,10 +3,15 @@
 	<PropertyGroup>
 		<TargetFrameworks>net10.0</TargetFrameworks>
 		<ImplicitUsings>enable</ImplicitUsings>
+		<Nullable>enable</Nullable>
 		<Title>Pug.Schedula.Services</Title>
-		<Description>Hosted services for the Pug.Schedula job scheduling framework: the schedule store's retention sweep.</Description>
+		<Description>Hosted services for the Pug.Schedula job scheduling framework: the schedule store's retention sweep and the start-up check of time zone support.</Description>
 		<PackageTags>Pug Scheduling Framework Services</PackageTags>
 	</PropertyGroup>
+
+	<ItemGroup>
+		<InternalsVisibleTo Include="Pug.Schedula.Tests" />
+	</ItemGroup>
 
 	<ItemGroup>
 		<ProjectReference Include="../Pug.Schedula.Abstractions/Pug.Schedula.Abstractions.csproj" />

@@ -2,7 +2,8 @@ name: Build
 
 # The tested build, called by ci.yml on every branch push and by release.yml for a tag or a dry run, so
 # both run the same procedure: the completion gate of CLAUDE.md (a warning-free build, then the tests, the
-# Postgres ones in Testcontainers), then the pack of that very build, kept as the run's artifact. Test and
+# Postgres ones in Testcontainers, then the Postgres tests again on PostgreSQL 9.5, the oldest supported
+# version), then the pack of that very build, kept as the run's artifact. Test and
 # pack run in one job because the packages must hold the assemblies the tests ran ("built once",
 # RELEASING.md): build/build.ps1's test stage builds at the version that its pack stage then packs with
 # --no-build. Everything but the workflow plumbing lives in build/build.ps1.
@@ -37,12 +38,17 @@ jobs:
       PREVIEW_SUFFIX: ${{ inputs.preview-suffix }}
       SCHEMA_RELEASE: ${{ inputs.schema-release }}
     steps:
+      # The whole history, which with fetch-depth 0 includes every tag: the test stage compares each
+      # provider's schema lock with the lock of every release tag (schedula-v<X.Y.Z>), which the default
+      # shallow checkout without tags would not hold, and it fails on a shallow clone.
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: ./.github/actions/setup
 
       # Anonymous Docker Hub pulls are capped per IP address, which shared runners exhaust; logged-in
-      # pulls count against the account instead. Testcontainers uses this login for the Postgres and
-      # Ryuk images. DOCKERHUB_USERNAME is a repository variable and DOCKERHUB_TOKEN a secret holding a
+      # pulls count against the account instead. Testcontainers uses this login for the Postgres images
+      # (PostgreSQL 17 and 9.5) and the Ryuk image. DOCKERHUB_USERNAME is a repository variable and DOCKERHUB_TOKEN a secret holding a
       # read-only access token; a calling workflow passes the secret with 'secrets: inherit'. Until the
       # variable is set, the tests pull anonymously, with a warning.
       - name: Log in to Docker Hub
@@ -57,7 +63,7 @@ jobs:
 
       # Both stages take the same arguments, so they resolve the same version; the pack stage also checks
       # that it packs what the test stage recorded. Docker is present on the runner, so the
-      # Testcontainers PostgreSQL tests run for real.
+      # Testcontainers PostgreSQL tests run for real, on PostgreSQL 17 and again on 9.5.
       - name: Test
         shell: pwsh
         run: |

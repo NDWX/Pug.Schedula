@@ -11,6 +11,9 @@
 
 	<ItemGroup>
 		<InternalsVisibleTo Include="Pug.Schedula.Tests" />
+		<!-- build/Pug.Schedula.SchemaFiles reads ScheduleStoreSchema.Releases and its ReleaseMarker to write a new
+		     release's marker files, without building the manifest, which refuses a release lacking them. -->
+		<InternalsVisibleTo Include="Pug.Schedula.SchemaFiles" />
 	</ItemGroup>
 
 	<ItemGroup>
@@ -26,10 +29,11 @@
 	</ItemGroup>
 
 	<ItemGroup>
-		<!-- Each schema step's SQL, listed and ordered by ScheduleStoreSchema. The logical name is
-		     Schema/<plan>/<file> with forward slashes on every operating system (RecursiveDir holds the
-		     OS's separator), and WithCulture="false" keeps the build from reading a ".xx" segment of a
-		     file name as a culture. -->
+		<!-- Each schema step's SQL, listed and ordered by ScheduleStoreSchema: the plans' steps in
+		     Schema/plans/<plan>/ and the releases' marker steps in Schema/releases/<release>/. The logical
+		     name is the file's path in this project, with forward slashes on every operating system
+		     (RecursiveDir holds the OS's separator), and WithCulture="false" keeps the build from reading a
+		     ".xx" segment of a file name as a culture. -->
 		<EmbeddedResource Include="Schema/**/*.sql"
 		                  LogicalName="Schema/$([System.String]::Copy('%(RecursiveDir)').Replace('\','/'))%(Filename)%(Extension)"
 		                  WithCulture="false" />

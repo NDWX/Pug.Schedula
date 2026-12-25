@@ -2,7 +2,7 @@ namespace Pug.Schedula.Data.Schema
 {
 	// A plan groups the steps of one schema change (one issue or task) in the order they run, and names
 	// the plans whose objects those steps need. Plan and step names are kebab-case; each step's SQL is
-	// read from the provider's embedded resources Schema/<plan>/<step>.{deploy,verify,rollback}.sql
+	// read from the provider's embedded resources Schema/plans/<plan>/<step>.{deploy,verify,rollback}.sql
 	// by the SchemaManifest that lists the plan.
 	public sealed class SchemaPlan
 	{

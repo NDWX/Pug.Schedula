@@ -2,10 +2,12 @@ using Pug.Schedula.Data.Schema;
 
 namespace Pug.Schedula.Data.SQLite
 {
-	// The schedule store's schema on SQLite: its releases and plans in the order they run. Each step's
-	// SQL is in Schema/<plan>/<step>.{deploy,verify,rollback}.sql, embedded in this assembly; those files
-	// hold SQL only, and the reasons for the schema's shape are written here, beside the step they
-	// explain. The PostgreSQL provider's manifest lists the same plans and steps with its own SQL.
+	// The schedule store's schema on SQLite: its releases and plans in the order they run. Each plan's
+	// step's SQL is in Schema/plans/<plan>/<step>.{deploy,verify,rollback}.sql, and each release's marker
+	// step's in Schema/releases/<release>/schema-release.{deploy,verify,rollback}.sql, embedded in this
+	// assembly; those files hold SQL only, and the reasons for the schema's shape are written here, beside
+	// the step they explain. The PostgreSQL provider's manifest lists the same plans and steps with its own
+	// SQL.
 	//
 	// DateTimes are stored as invariant ISO-8601 TEXT (chronologically comparable).
 	//
@@ -21,77 +23,92 @@ namespace Pug.Schedula.Data.SQLite
 	// Status literals in the partial indexes are those of OccurrenceStatuses: the claim's reads in
 	// DapperDataSessionBase state the same literals, so the planner can match the indexes.
 	//
-	// No release has shipped yet, so every plan is unreleased, and the plans may still be edited in
-	// place (D30): a database created by earlier scripts must be dropped and recreated. At the first
-	// package release they move into a SchemaRelease named after its version.
+	// Release 0.1.0, the first package release, shipped the plans that until then were unreleased and
+	// edited in place (D30). A released step never changes (Schema/schema.lock, SchemaLockTests): every
+	// later schema change is a new plan, listed as unreleased until its package release moves it into a
+	// SchemaRelease named after that release's version (docs/schema-steps.md).
 	public static class ScheduleStoreSchema
 	{
+		// The releases in the order they shipped, each with its plans. Read by the manifest below, and by
+		// the release-markers command of build/Pug.Schedula.SchemaFiles, which writes a new release's
+		// marker files from ReleaseMarker without building the manifest (it refuses a release lacking
+		// them). A SchemaRelease and a SchemaPlan only hold their names, so this initializer cannot fail.
+		internal static readonly IReadOnlyList<SchemaRelease> Releases = new[]
+		{
+			new SchemaRelease(
+					"0.1.0",
+					new[]
+					{
+						// The schedule store's tables (issue #53, collapsing the unreleased versions 1 to 3, and its
+						// stage 3: multiple instances, domain settings, retention). A schedule's position is its
+						// occurrence rows, each holding its own status, attempts, lease and last report
+						// (docs/design/occurrences.md). Durations are stored as whole seconds.
+						new SchemaPlan(
+								"schedule-store", Array.Empty<string>(),
+								new[]
+								{
+									"schedule-table",
+
+									// The claim reads PENDING occurrences per domain by due time (ixOccurrenceDue, with
+									// the job-type variant ixOccurrenceJobTypeDue), walks their distinct domains on
+									// ixOccurrenceDue, and reads the running ones (IN_PROGRESS, PAUSING, CANCELLING)
+									// through their own small partial index (ixOccurrenceRunning). PAUSED occurrences
+									// are in no claim index. Retention reads a schedule's ended occurrences through
+									// ixOccurrenceEnded (schedule, ended; ended rows only), and their runs through the
+									// run table's ixScheduleRunOccurrence. allowMultipleInstances is the schedule's
+									// flag, copied like domain and jobType. leaseExpiry is in no index, as on
+									// PostgreSQL. 'trigger' is a keyword, hence the column name occurrenceTrigger.
+									"occurrence-table",
+
+									// One run per claim of an occurrence: (schedule, scheduledFor, attempt) is unique
+									// among the runs that were not ABORTED (uxScheduleRunFire). An aborted run of a
+									// released claim gave its attempt back, so the next claim records the same attempt
+									// again.
+									"run-table",
+
+									// One row per configured domain (DomainSettings); a null setting, or no row, means
+									// the default. lastUpdate holds an ActionContext as JSON, like the schedule's.
+									"domain-settings-table"
+								} ),
+
+						// Issue #54. One row per exclusion of a domain's work from shared claims
+						// (DomainExclusion); a null jobType excludes every job type. added holds an ActionContext
+						// as JSON. The unique index uxDomainExclusion treats a null jobType as '' (no job type is
+						// blank), so a domain has at most one exclusion per job type and one of every job type,
+						// and the claim's 'not exists' probe reads it by its leading column, the domain.
+						new SchemaPlan(
+								"domain-exclusions", new[] { "schedule-store" },
+								new[] { "domain-exclusion-table" } ),
+
+						// Issue #66. The schedulingSchema table holds one row (identifier 1) recording the
+						// release the database was last migrated to; each release's marker step writes it
+						// (Schema/releases/<release>/, written from ReleaseMarker below). It needs no other
+						// table.
+						new SchemaPlan(
+								"schema-release", Array.Empty<string>(),
+								new[] { "schema-release-table" } )
+					} )
+		};
+
+		// The plans no release has shipped yet, in the order they run: none today.
+		internal static readonly IReadOnlyList<SchemaPlan> Unreleased = Array.Empty<SchemaPlan>();
+
 		// Built on first use rather than in a static initializer, so a manifest that fails its validation
 		// throws its own InvalidOperationException instead of a TypeInitializationException.
 		private static readonly Lazy<SchemaManifest> LazyManifest = new( () => new SchemaManifest(
-				typeof( ScheduleStoreSchema ).Assembly,
-				"schedule store (SQLite)",
-				Array.Empty<SchemaRelease>(),
-				new[]
-				{
-					// The schedule store's tables (issue #53, collapsing the unreleased versions 1 to 3, and its
-					// stage 3: multiple instances, domain settings, retention). A schedule's position is its
-					// occurrence rows, each holding its own status, attempts, lease and last report
-					// (docs/design/occurrences.md). Durations are stored as whole seconds.
-					new SchemaPlan(
-							"schedule-store", Array.Empty<string>(),
-							new[]
-							{
-								"schedule-table",
-
-								// The claim reads PENDING occurrences per domain by due time (ixOccurrenceDue, with
-								// the job-type variant ixOccurrenceJobTypeDue), walks their distinct domains on
-								// ixOccurrenceDue, and reads the running ones (IN_PROGRESS, PAUSING, CANCELLING)
-								// through their own small partial index (ixOccurrenceRunning). PAUSED occurrences
-								// are in no claim index. Retention reads a schedule's ended occurrences through
-								// ixOccurrenceEnded (schedule, ended; ended rows only), and their runs through the
-								// run table's ixScheduleRunOccurrence. allowMultipleInstances is the schedule's
-								// flag, copied like domain and jobType. leaseExpiry is in no index, as on
-								// PostgreSQL. 'trigger' is a keyword, hence the column name occurrenceTrigger.
-								"occurrence-table",
-
-								// One run per claim of an occurrence: (schedule, scheduledFor, attempt) is unique
-								// among the runs that were not ABORTED (uxScheduleRunFire). An aborted run of a
-								// released claim gave its attempt back, so the next claim records the same attempt
-								// again.
-								"run-table",
-
-								// One row per configured domain (DomainSettings); a null setting, or no row, means
-								// the default. lastUpdate holds an ActionContext as JSON, like the schedule's.
-								"domain-settings-table"
-							} ),
-
-					// Issue #54. One row per exclusion of a domain's work from shared claims
-					// (DomainExclusion); a null jobType excludes every job type. added holds an ActionContext
-					// as JSON. The unique index uxDomainExclusion treats a null jobType as '' (no job type is
-					// blank), so a domain has at most one exclusion per job type and one of every job type,
-					// and the claim's 'not exists' probe reads it by its leading column, the domain.
-					new SchemaPlan(
-							"domain-exclusions", new[] { "schedule-store" },
-							new[] { "domain-exclusion-table" } ),
-
-					// Issue #66. The schedulingSchema table holds one row (identifier 1) recording the
-					// release the database was last migrated to; each release's generated marker step
-					// writes it (ReleaseMarker below). It needs no other table.
-					new SchemaPlan(
-							"schema-release", Array.Empty<string>(),
-							new[] { "schema-release-table" } )
-				},
-				new ReleaseMarker() ) );
+				typeof( ScheduleStoreSchema ).Assembly, "schedule store (SQLite)", Releases, Unreleased, new ReleaseMarker() ) );
 
 		public static SchemaManifest Manifest => LazyManifest.Value;
 
-		// The release marker's SQL on SQLite. The first release inserts the table's one row (the primary key
-		// refuses a second), and each later one updates it only while it names the previous release. SQLite
-		// has no statement that raises an error on a condition, so the verify hands json() its message
-		// instead of a JSON value unless the row names the release: json() then fails with "malformed
-		// JSON", and a database at an unexpected release fails the marker step.
-		// Internal, so the tests can build manifests holding releases with it.
+		// The release marker on SQLite (ISchemaReleaseMarker). Deploy, Verify and Rollback are the template
+		// of a new release's marker files, written once by the release-markers command of
+		// build/Pug.Schedula.SchemaFiles; a released marker's SQL is its files, so changing the template
+		// changes no released marker. Precondition runs in the file for database administrators. The first
+		// release inserts the table's one row (the primary key refuses a second), and each later one updates
+		// it only while it names the previous release. SQLite has no statement that raises an error on a
+		// condition, so the verify hands json() its message instead of a JSON value unless the row names the
+		// release: json() then fails with "malformed JSON", and a database at an unexpected release fails
+		// the marker step. Internal, so the tests and that command can use it.
 		internal sealed class ReleaseMarker : ISchemaReleaseMarker
 		{
 			public string Deploy( string release, string? previous ) =>

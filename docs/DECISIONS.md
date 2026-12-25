@@ -256,10 +256,16 @@ updated; stored schedules are not rewritten.
 **Amended (#47):** `Recurrence.TimeZone` must be an IANA identifier; `RecurrenceCalculator.Validate`
 refuses a zone whose `TimeZoneInfo` is not IANA (`HasIanaId`), so a Windows ID is a 400 at
 registration and update. The zone is resolved again at every completion, on the coordinator's host,
-and IANA IDs are what every platform's tz database knows natively; a Windows ID resolves on Linux only
-through ICU's conversion. Hosts need ICU and an up-to-date tz database (Linux: `libicu`, `tzdata`, no
-`InvariantGlobalization`); one that cannot resolve a schedule's zone fails every completion of it.
-This closes the last validated-data path of #43's failing-completion loop.
+so the stored identifier must resolve on every platform a host may run on. IANA IDs do (Linux reads
+them from its tz database files, Windows translates them to its own zones through ICU), whereas a
+Windows ID resolves on Linux only through ICU's conversion. A host that cannot resolve a schedule's
+zone fails every completion of it; what each platform needs, and the start-up check that stops a host
+without IANA support, are in D38. This closes the last validated-data path of #43's
+failing-completion loop.
+*Amended by D38 (#73):* this paragraph first said that every platform's tz database knows IANA IDs
+natively and that hosts need ICU and an up-to-date tz database (Linux: `libicu`, `tzdata`, no
+`InvariantGlobalization`). Windows knows only its own zones and translates IANA names through ICU;
+Linux needs only `tzdata`, since ICU and `InvariantGlobalization` do not affect IANA lookups there.
 
 **Amended (#53, D30):** the occurrence's trigger column is `occurrenceTrigger` (`trigger` is reserved),
 like `runTrigger`. A definition update replaces future occurrences (scheduled after now) with the
@@ -1876,7 +1882,8 @@ write, release and apply steps: `docs/schema-steps.md`.
   that version is released (user decision). A plan groups the steps of one issue or task and may
   require earlier plans. A step has deploy, verify and rollback SQL. A step's identity, `plan/step`,
   never names a release, so the entry a migration tool's journal keeps for it never changes when its
-  plan is released. Each release closes with a marker step the manifest generates,
+  plan is released. Each release closes with a marker step the manifest generates (written once into
+  frozen files since the 0.1.0 release; see the amendment on the release markers below),
   `<release>/schema-release`, which writes the release's name into the new `schedulingSchema` table
   (one row, identifier 1); the database's release is read from there, however it was migrated. The
   marker is guarded (review of PR #68): a later release's deploy updates the row only `where release =
@@ -1893,7 +1900,8 @@ write, release and apply steps: `docs/schema-steps.md`.
 - **A C# manifest decides the order and the names (user decision),** not the file names: each
   provider's `ScheduleStoreSchema.Manifest`, a lazily built static (`ApplicationData` calls
   `InitializeUpgradeScripts()` from its constructor), holding the design comments that the C# strings
-  held before. The SQL is in embedded resources, `Schema/<plan>/<step>.{deploy,verify,rollback}.sql`.
+  held before. The SQL is in embedded resources, `Schema/<plan>/<step>.{deploy,verify,rollback}.sql`
+  (moved under `Schema/plans/` for the 0.1.0 release; see the amendment on the release markers below).
   `GetSchemaUpgradeScripts()` keeps its signature and is built from the manifest
   (`SchemaManifest.ToSchemaVersions()`: one schema version per release, and one more for the
   unreleased plans).
@@ -2025,6 +2033,66 @@ write, release and apply steps: `docs/schema-steps.md`.
   start-up check enabled, every schema release needs that order, an additive change included: once the
   database is migrated it is ahead of the old hosts, which then do not restart.
 
+**Amended (0.1.0 release):** the first release has shipped. Both manifests list the plans
+`schedule-store`, `domain-exclusions` and `schema-release`, in that order, in `SchemaRelease( "0.1.0" )`,
+with no unreleased plan, and each provider's `Schema/schema.lock` holds the release's lines, its marker
+step `0.1.0/schema-release` included. The rules stated above for the time before the first release end
+here: the unreleased plans are no longer edited in place (D30's rule), the locks no longer hold only
+their header, and a released package's start-up check meets no package without a release. The freeze
+("After the first release" above) applies: every schema change is a new plan, and a database migrated
+by 0.1.0 is upgraded by later releases, never dropped and recreated. A database created by the
+pre-release packages' scripts (before 0.1.0) must still be dropped and recreated once: its journal
+names the same steps, so a migration by 0.1.0 would apply only the marker step and record 0.1.0 over
+whatever earlier form of the steps it ran. The tests that stated that no release existed now assert
+the released manifest, and the behaviour of a package with no release stays tested through manifests
+and release lists built by the tests (`SchemaMigrationTests`' `BeforeTheFirstRelease…` tests).
+
+**Amended (0.1.0 release; user decision): the release markers are frozen files, and the plans moved
+under `Schema/plans/`.** A marker step generated from the provider's `ISchemaReleaseMarker` when the
+manifest loads would change every past release's marker, and fail the lock, at the first change to
+that template, so a released marker is frozen text like any released step. Each provider project holds
+a release's marker as three files, `Schema/releases/<release>/schema-release.{deploy,verify,rollback}.sql`,
+embedded and loaded by the manifest like a plan's step and hashed by the lock; the step's identity stays
+`<release>/schema-release`, so no journal entry changes. The manifest no longer generates them, and
+refuses a release whose marker files are missing, naming the command that writes them:
+`dotnet run --project build/Pug.Schedula.SchemaFiles -- release-markers` (or `build/build.ps1 -Stage
+release-markers`), which writes, from the template, the files of every release that lacks them and never
+overwrites a file. The release commit runs it after assigning the release, before appending the lock
+lines. The template's `Deploy`, `Verify` and `Rollback` now serve only that command; `Precondition`, run
+by `Render` in the file for database administrators and never locked, stays on the same interface. The
+plans' files moved from `Schema/<plan>/` to `Schema/plans/<plan>/` (with `git mv`, contents unchanged),
+so the two kinds of step have folders of their own. The 0.1.0 marker files hold exactly what the
+template wrote before, so the 0.1.0 lock lines are unchanged.
+
+**Amended (0.1.0 release; user decision): the freeze starts at the release tag.** A schema release's
+steps, and its list of plans, may change while that release is prepared on its release branch
+`release/X.Y.Z`, because a pre-release is a preview whose consumers expect changes; every schema release
+of an earlier version stays frozen. Which release may change is decided by version, not by being the
+newest: it is the schema release named after the `X.Y.Z` of the package version being built (`<Version>`,
+which the release branch builds), the pre-release label and build metadata ignored, so on `develop` once
+bumped to `0.2.0` the release `0.1.0` is frozen although it is the newest. A release whose name carries a
+pre-release label is never that release. Two checks enforce it:
+- `SchemaLock.Check( manifest, lock, packageVersion )`, run by `SchemaLockTests` with the provider
+  assembly's informational version (read as the release build's version guard reads it; both use the
+  internal `PackageVersions.Core`). A changed, added, removed or reordered step of the release being
+  prepared, or a duplicate line of it, still fails the test, so an accidental edit is noticed, but the
+  failure lists the changes and prints the release's complete lock lines, to replace its lines in the
+  lock with. Every other release fails as before (a released step never changes; a fix is a corrective
+  plan in a new release), and a step moved between two releases is always refused. When the lock holds
+  the release being prepared but the manifest dropped it, the failure advises removing its lines. An
+  unlocked release still prints the lines to append.
+- `build/build.ps1`'s test stage, against the release tags: the schema release `X.Y.Z` has shipped
+  exactly when the tag `schedula-vX.Y.Z` exists, and for every such tag each line of each provider's
+  `Schema/schema.lock` at that tag must be in the current lock unchanged. This catches a shipped step
+  edited together with its lock line, which the test cannot tell from the release being prepared.
+  Pre-release tags are not compared. `build.yml` checks out the whole history, tags included
+  (`fetch-depth: 0`), and the stage refuses a shallow clone.
+
+A database migrated by a pre-release may miss a later edit of a step, since the migration journal
+records steps by name, and the start-up check still reports it current; such a database may need
+recreating, or fixing by hand, before the release. `RELEASING.md` and each pre-release's GitHub release
+notes say so.
+
 ## D37 — Versioning and the release pipeline (#69)
 
 Before the first release (0.1.0), the packages get one source of metadata, a version scheme for 0.x and
@@ -2134,6 +2202,167 @@ for 1.0, continuous integration and a release pipeline. How to release: `RELEASI
   manifest's validation checks in every build (review of PR #70): a release named `0.1.5` after `0.2.0`
   is a mistyped name that the version guard alone would let through.
 
+**Amended (0.1.0 release; user decision):** releases use a release branch, merged into `main` and then
+back into `develop` (the git-flow pattern), so other work can keep merging into `develop` without
+changing what a planned release ships. "Tags on `main`" above now reads: after the release branch is
+merged into it, not `develop`. A release is prepared on `release/X.Y.Z`, cut from `develop`, with no
+issue: the release commit (`<Version>`, the schema release and its lock lines, `plugin.json`, the skills;
+checked with `pwsh build/build.ps1 -Stage test -SchemaRelease`) and every fix found while stabilising
+the release go on that branch. A pull request merges it into `main`, which is tagged and released as
+before; a second pull request merges it back into `develop` (the ruleset of `develop` requires one),
+resolving any conflicts there; only then is `develop` bumped past the release, so the bump and the
+release branch do not conflict. `RELEASING.md` ("Releasing a version, step by step") holds the steps.
+
+**Amended (0.1.0 release; user decision):** pre-release tags go on the release branch `release/X.Y.Z`, so
+fixes can still be made there before it merges into `main`; release tags stay on `main` only. The
+`identify` stage accepts a pre-release tag's commit on `origin/release/X.Y.Z` or on `origin/main` (the
+latter so that re-running a failed pre-release run still passes after the release branch is deleted), and
+a release tag's commit on `origin/main` only. Before the release branch is merged into `main`, the release
+workflow is run by hand on it with the `schema-release` input ticked: that dry run builds `<Version>` in
+release mode and writes the SQL files for database administrators, so a failure is fixed on the release
+branch, and it publishes nothing. A pre-release builds without release mode and succeeds whether or not
+plans are unreleased, so a database migrated by a pre-release carrying an unreleased plan is disposable.
+
+**Amended (0.1.0 release; user decision):** pre-releases build in release mode and ship the SQL files for
+database administrators, superseding the last sentence of the amendment above and "A pre-release tag and a
+dry run build without the switch" in "The schema in a release". The `identify` stage outputs
+`schema_release=true` for every tag, so a pre-release tag's run tests and packs `X.Y.Z-pre.<stamp>` with
+`-SchemaRelease`: it fails while any plan is unreleased, as the release does, so a pre-release tag goes on
+the release branch after the release commit, and no pre-release package carries an unreleased plan. Its
+draft GitHub release attaches the SQL files, named after the pre-release's own version
+(`pug-schedula-<provider>-X.Y.Z-pre.<stamp>.sql`, since they belong to that package), and the `release`
+stage checks that every SQL file in `dist/` names `-Version` for a release and a pre-release alike. The
+newest schema release may be named after the `X.Y.Z` that a pre-release package is a pre-release of
+(`0.1.0` in `0.1.0-pre.<stamp>`), but not after a later one (`0.2.0`): the version guard compares `X.Y.Z`
+only, ignoring pre-release labels, as it already did, so the guard's code is unchanged and its tests now
+name these cases. A dry run is unchanged.
+
+## D38 — Time zone support on every host (#73)
+
+Every recurrence names its time zone as an IANA identifier (D12, amended in #47), which the scheduler
+resolves at registration and the coordinator resolves again at every completion, on its own host. A host
+that could not resolve IANA names still started: it then refused every registration with 400 and failed
+every completion of the schedules already stored, so their runs never recorded. The documentation
+described the requirement for Linux only, and wrongly (D12's #47 amendment, corrected above): .NET on
+Linux reads IANA zones from the `tzdata` package's files (`/usr/share/zoneinfo`, or the directory the
+`TZDIR` environment variable names) without ICU (International Components for Unicode), and
+`InvariantGlobalization` does not affect that lookup or `TimeZoneInfo.HasIanaId` there; it only stops
+the conversion between Windows and IANA identifiers, which only a Windows identifier needs, and #47
+refuses those anyway. Windows knows only its own
+zones, and .NET translates an IANA name to one of them through ICU (`TryConvertIanaIdToWindowsId`); on
+Windows Server 2019, .NET 7 and later use the operating system's older ICU, which may not know recent
+names (`Europe/Kyiv`, 2022), and .NET 6 and older did not work there at all (dotnet/runtime#62329). These
+findings come from the .NET 10 source, a test on Linux, and a check on Server 2019 with
+PowerShell 7.6 (.NET 10), which resolved an IANA name.
+
+- **A start-up check, registered by `AddScheduling` (user decision).** `TimeZoneSupportCheckService`, a
+  public `IHostedLifecycleService` in `Pug.Schedula.Services` beside `ScheduleRetentionService`, checks in
+  `StartingAsync`, which the host runs before any hosted service's `StartAsync`, like the schema check
+  (D36): no worker, retention sweep or web server starts on a host that cannot use its schedules, not even
+  one registered before `AddScheduling`. It looks up one IANA zone (the probe zone,
+  below) with `TimeZoneInfo.TryFindSystemTimeZoneById` and fails the start with `InvalidOperationException` when the
+  zone is not found or its `HasIanaId` is false. The internal pure rule `TimeZoneSupportRules.Failure`
+  decides and writes the message, which names the platform's remedy, so the failure path is tested
+  without a host that lacks the support. `AddScheduling` registers it once, however often it is called
+  (`AddHostedService` adds one hosted service per implementation type); a host that wires its own hosted
+  services may construct it.
+- **Not opt-in, unlike the schema check (user decision).** Every scheduler and coordinator host needs
+  IANA names, whatever its store, whereas the schema check (`AddScheduleStoreSchemaValidation()`, D36)
+  applies only to hosts on the schema this library provides, which is why D36 moved it out of
+  `AddScheduling`. Worker hosts never look a zone up and do not call `AddScheduling`, so they get no
+  check.
+- **The probe zone is `America/New_York`,** a long-standing name every time zone database has known for
+  decades. A recent name (such as `Europe/Kyiv`) would also test how current the zone list is, which is
+  the host's concern rather than this framework's requirement: an outdated list still resolves the names
+  it knows, and refuses the others with 400 at registration.
+- **What each platform needs.** Linux: the `tzdata` package, with the `System.TimeZoneInfo.Invariant`
+  setting (`DOTNET_SYSTEM_TIMEZONE_INVARIANT`) off, since it leaves only UTC; `libicu` is not needed for
+  time zones. Windows: ICU enabled, so the `InvariantGlobalization`, `System.Globalization.UseNls` and
+  `System.TimeZoneInfo.Invariant` settings stay off. On Windows the daylight-saving rules come from the
+  Windows registry (kept current by Windows Update), not from ICU; ICU supplies only the translation.
+- **ICU is the host's choice, not a dependency of the Pug.Schedula packages (user decision).** App-local
+  ICU (a copy of ICU shipped with the application: the `Microsoft.ICU.ICU4C.Runtime` package and the
+  `System.Globalization.AppLocalIcu` runtime setting, both at 72.1.0.3, the package's latest version)
+  belongs to the application, not to a library. When the setting is on and the ICU files are missing,
+  the process ends ("Failed to load app-local ICU: …") with no fallback; the package has files only for
+  `win-x64`, `win-x86`, `win-arm64`, `linux-x64` and `linux-arm64`; it adds roughly 30 MB per platform;
+  and ICU changes sorting and string comparison for the whole process. A dependency would therefore stop
+  Alpine Linux and macOS hosts from starting and change every host's sorting. The documentation
+  (`README.md`, the `scheduling-host` skill) gives the two project-file lines and recommends app-local
+  ICU on Windows Server 2019, where the operating system's ICU is outdated, and on every Windows host that shares a store with other hosts, so that it knows every
+  name they accept.
+- **A convenience package deferred.** A package (for example `Pug.Schedula.Icu`) that turns app-local ICU
+  on for the application referencing it stays possible later; it is not built.
+- **Testing on Windows Server 2019 is manual.** Nothing in CI can run Server 2019: GitHub retired the
+  `windows-2019` runner image on 30 June 2025, and Windows containers need a Windows host. The check on a
+  real Server 2019 machine (directly, or in a `mcr.microsoft.com/windows/servercore:ltsc2019` container
+  there) is that a host with the check starts and, with app-local ICU, resolves a recent name such as
+  `Europe/Kyiv`.
+
+## D39 — PostgreSQL 9.5 as the minimum version (#77)
+
+PostgreSQL 9.5 is a hard requirement for the Postgres schedule store: it must work, and keep working, on
+9.5 as well as on current versions. On 9.5 the opt-in start-up check (`AddScheduleStoreSchemaValidation()`,
+D36) failed: the Postgres session asked whether the `schedulingSchema` table exists with
+`select to_regclass( @table ) is not null;` (the `TableExistsQuery` dialect hook). Npgsql sends the
+parameter as `text`, and `to_regclass` takes `text` only from PostgreSQL 9.6; 9.4 and 9.5 have only
+`to_regclass( cstring )`. On 9.5 the query therefore failed with "42883: function to_regclass(text) does
+not exist", the check reported that it could not read the database's release, and the host did not
+start. A cast of the parameter to `cstring` works on 9.5 but fails on 17, so it is no fix. With a
+literal (`to_regclass( 'schedulingSchema' )`, as in the precondition of the file for database
+administrators, `ReleaseMarker.Precondition`) 9.5 resolves the call, so that file needed no change. The
+260 Postgres tests, run against `postgres:9.5-alpine`, found nothing else in the product: the DbUp
+migration with its advisory lock, the claim's `skip locked` reads, the recursive domain scans, the
+exclusions' `on conflict` insert and retention all work there. Every other failure came from the tests'
+own SQL.
+
+- **The catalog instead of `to_regclass`.** The Postgres `TableExistsQuery` reads `pg_class` joined to
+  `pg_namespace`: `select exists( select 1 from pg_catalog.pg_class c join pg_catalog.pg_namespace n on
+  n.oid = c.relnamespace where c.relname = lower( @table ) and n.nspname = any( current_schemas( false )
+  ) );`. For existence it answers as `to_regclass` does: it looks only in the schemas of the connection's
+  search path that exist (`current_schemas( false )`), where the store's unqualified statements resolve
+  the name, and it folds the name to lower case, as PostgreSQL folded the unquoted names of the DDL.
+  Checked on 9.5 and 17: true for the existing table, false for a missing one, and false once the search
+  path no longer holds the table's schema. Like `to_regclass` it accepts a relation of any kind, not only
+  tables (`relkind = 'r'`): the store never creates another kind of relation under that name, and if one
+  existed, the select that follows would read it or fail with an error naming it, which is closer to the
+  truth than reporting a database with no schema.
+- **The tests' SQL made portable.** The two Postgres `TableExistsAsync` helpers (`SchemaMigrationTests`,
+  `SchemaRenderTests`) used the same `to_regclass( @table )` call; they now share one helper,
+  `PostgresTestServer.TableExistsAsync`, which reads the same catalog, looks up a schema-qualified name
+  (`b.schedule`) in its schema, and accepts tables only, since a test asserting that a step created a
+  table means a table. The test server dropped a database with `drop database … with (force)`, which
+  needs PostgreSQL 13; it now refuses new connections to the database (`alter database … allow_connections
+  false`, from 9.5), ends the database's sessions (`pg_terminate_backend`), then drops it. Refusing
+  connections first means no connection can arrive between the last two statements, and `drop database`
+  waits up to 5 seconds for the signalled sessions to exit. The fixture's lock-wait helper read
+  `pg_stat_activity.wait_event_type`, which 9.6 added (9.5 has the boolean column `waiting`, which 9.6
+  removed); a query naming a missing column fails when it is parsed, so the helper picks its query in C#
+  by the version the server reported when the connection opened (`NpgsqlConnection.PostgreSqlVersion`).
+- **The test server's image is configurable.** `PostgresTestServer` reads the environment variable
+  `PUG_SCHEDULA_TEST_POSTGRES_IMAGE`, `postgres:17-alpine` when it is unset or blank.
+- **Enforced by the build.** `build/build.ps1`'s test stage, after the full test run, runs the Postgres
+  tests a second time (`--filter Category=Postgres`, on the same build) with the variable set to
+  `$script:MinimumPostgresImage` (`postgres:9.5-alpine`) for that run only, before it writes the build
+  record, so a failure on 9.5 leaves nothing to pack. Every CI build and every release build runs the
+  stage, so both check the requirement; the workflows still only call the script (D37), and the Docker Hub
+  login of `build.yml` covers the extra image. The claim's measurement harness
+  (`benchmarking/Pug.Schedula.ClaimMeasurement`) stays on PostgreSQL 17: it measures and claims no
+  support.
+- **Risks.** PostgreSQL 9.5 has had no security fixes since February 2021, so the documentation
+  (`README.md`, the `scheduling-host` skill) recommends a supported version where a host can use one.
+  Npgsql tests only against supported PostgreSQL versions, so a later Npgsql major version (the DbUp
+  adapter and the tests use 10.0.3; a host picks its own) could break 9.5 without notice; the 9.5 run
+  catches that for the version this repository uses, not for a host's newer one. New SQL, in the store, in
+  a schema step (`docs/schema-steps.md`, rule 9) or in the tests, must avoid what came after 9.5, for
+  example: `to_regclass( text )` with a parameter, `current_setting( name, missing_ok )`,
+  `alter table … add column if not exists`, `pg_blocking_pids` and `pg_stat_activity.wait_event_type`
+  (9.6); identity columns, declarative partitioning and `pg_stat_activity.backend_type` (10); covering
+  indexes (`include`) and procedures (11); stored generated columns, `with … as materialized` and
+  `reindex concurrently` (12); `drop database … with (force)` and a built-in `gen_random_uuid()` (13).
+  What a version-dependent test needs is chosen in C# by the server's version, as the lock-wait helper
+  does.
+
 ## Verification conventions
 
 Completion gate: `dotnet build Pug.Schedula.slnx -warnaserror -m:1` clean **and**
@@ -2141,8 +2370,10 @@ Completion gate: `dotnet build Pug.Schedula.slnx -warnaserror -m:1` clean **and*
 scheduler, worker groups, migration) are generic over fixture interfaces and run against both
 providers: SQLite (a temporary database per fixture, migrated by the SQLite DbUp adapter,
 `MigrateSchedulingSchema`, which sets WAL mode; the busy timeout in the connection string) and
-PostgreSQL via Testcontainers (one `postgres:17-alpine` container per test run, a database per
-fixture migrated by the Postgres DbUp adapter; D36). The Postgres classes carry `[Trait( "Category", "Postgres" )]`
+PostgreSQL via Testcontainers (one `postgres:17-alpine` container per test run, or the image the
+environment variable `PUG_SCHEDULA_TEST_POSTGRES_IMAGE` names, a database per fixture migrated by the
+Postgres DbUp adapter; D36, D39). `build/build.ps1`'s test stage also runs the Postgres classes on
+`postgres:9.5-alpine`, the oldest supported version (D39). The Postgres classes carry `[Trait( "Category", "Postgres" )]`
 and need Docker (on this machine: `sg docker -c "dotnet test tests/Pug.Schedula.Tests"`); without
 Docker run `--filter "Category!=Postgres"`. The HTTP/API suites stay on SQLite.
 
@@ -2217,8 +2448,37 @@ Docker run `--filter "Category!=Postgres"`. The HTTP/API suites stay on SQLite.
   with previews from `develop` to GitHub Packages (sub-phase B); the release workflow on
   `schedula-v` / `schedula-pre-v` tags on `main`, the tested build packed once, nuget.org through
   trusted publishing, a draft GitHub release with the SQL files for database administrators, the schema
-  release version guard, and `RELEASING.md` (sub-phase C) (D37) — **implemented, awaiting review**. Next:
-  the first release (0.1.0), whose release commit follows `RELEASING.md`.
+  release version guard, and `RELEASING.md` (sub-phase C) (D37) — **implemented, awaiting review**. The
+  first release (0.1.0) followed, below.
+- **Time zone support on every host (#73)** — the start-up check `TimeZoneSupportCheckService`,
+  registered by `AddScheduling`, with its pure rule (sub-phase A); the requirement per platform,
+  app-local ICU for Windows hosts and the correction of D12's #47 amendment in the documentation
+  (sub-phase B) (D38) — **implemented, awaiting review**. The check on a real Windows Server 2019
+  machine is manual and has not run yet.
+- **The 0.1.0 release** — the release commit, on the release branch `release/0.1.0`: both manifests
+  release `schedule-store`, `domain-exclusions` and `schema-release` as `0.1.0`, the locks hold the
+  release's lines, the tests that stated that no release existed assert the released manifest, and the
+  documentation describes the state after the first release (D36 amended); releases now use a release
+  branch merged into `main` and back into `develop` (D37 amended) — **prepared, awaiting review**. From
+  the release tag `schedula-v0.1.0` on the schema release 0.1.0 is frozen: databases are upgraded by
+  later releases, not recreated; only a database created before 0.1.0 is recreated once. Until that tag,
+  the release branch may still change it: the lock test decides by the package version which release is
+  being prepared and prints its replacement lock lines, and the build script's test stage compares the
+  locks with every release tag (D36 amended: the freeze starts at the release tag) — **implemented,
+  awaiting review**.
+- **PostgreSQL 9.5 as the minimum version (#77)** — a stabilisation fix for the 0.1.0 release: the
+  Postgres `TableExistsQuery` reads the catalog instead of `to_regclass( @table )`, the tests' SQL runs on
+  9.5, the test server's image is configurable, and the build script's test stage runs the Postgres
+  tests on 9.5 too (D39) — **implemented, awaiting review**.
+- **Flaky tests on a starved thread pool (#79)** — a stabilisation fix for the 0.1.0 release, tests and
+  documentation only: the SQLite write-unit test holds the write lock with a blocking sleep, as
+  production units hold it; the concurrent-transitions test starts its window once every loop runs; the
+  beat-cap test asserts on the gaps between renewals instead of a count over a fixed time; the worker
+  tests that count attempts within a claim's window, and the two replay tests that count executions or
+  claims across a dropped report, use a 1.5 s window instead of 0.5 s, and the
+  identity test waits for a renewal instead of a fixed time; the README, the `scheduling-host` skill and
+  `CLAUDE.md` note that a unit waiting for SQLite's write lock blocks a thread, up to the connection's
+  `Default Timeout` — **implemented, awaiting review**.
 - **Phase 1 COMPLETE.** Carry-over: webhook dispatch (D14, superseded by D19: a webhook is now a
   handler) still deferred.
 - **Phase 2** `Pug.ReportConfigurations` (sub-phases 2a–2e, same shape as this repo).

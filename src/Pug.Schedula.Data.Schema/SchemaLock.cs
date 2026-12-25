@@ -10,10 +10,13 @@ namespace Pug.Schedula.Data.Schema
 											int LineNumber );
 
 	// The freeze of a store's released schema steps: a provider's Schema/schema.lock lists every step of
-	// every release in the manifest, the generated release markers included, in the order they run, with
-	// the SHA-256 of each step's three scripts. A released step must never change, so the lock and the
-	// manifest must agree; SchemaLockTests checks it with Check, and releasing a version appends the
-	// lines Lines returns for it. This type is the one place that knows the lock's format and hash.
+	// every release in the manifest, the release markers included, in the order they run, with
+	// the SHA-256 of each step's three scripts. A released step must never change once its version is
+	// released, so the lock and the manifest must agree; SchemaLockTests checks it with Check, and
+	// releasing a version appends the lines Lines returns for it. Until that version is released, its
+	// release branch may still change the schema release named after it, and Check then prints the
+	// release's lines to replace in the lock (see Check). This type is the one place that knows the lock's
+	// format and hash.
 	//
 	// The format, one step per line, fields separated by one space:
 	//   <release> <plan>/<step> <sha256 deploy> <sha256 verify> <sha256 rollback>
@@ -72,7 +75,16 @@ namespace Pug.Schedula.Data.Schema
 		// not list is reported with the line that locks it: when a whole release is missing (a release
 		// assigned in the manifest but not yet locked), the report gives its lines together, to append to
 		// the lock as they are. A malformed lock throws Parse's FormatException.
-		public static IReadOnlyList<string> Check( SchemaManifest manifest, string lockText )
+		//
+		// packageVersion is the version of the package being built. The schema release named after its
+		// X.Y.Z (PackageVersions.ReleaseBeingPrepared; "0.1.0" for 0.1.0-pre.1) is still being prepared on
+		// its release branch, and its steps may change until that version is released: every disagreement
+		// between that release's lock lines and the manifest (a changed, added, removed or reordered step,
+		// or a duplicate line) is reported once, in one problem that lists them and prints the release's
+		// complete lines, to replace its lines in the lock with. The check still fails, so an accidental edit
+		// is noticed. Every other release is frozen, and each of its disagreements is a problem of its own,
+		// as is a step moved between two releases, since one of them is frozen.
+		public static IReadOnlyList<string> Check( SchemaManifest manifest, string lockText, string packageVersion )
 		{
 			IReadOnlyList<SchemaLockEntry> entries = Parse( lockText );
 			List<string> problems = new();
@@ -82,6 +94,13 @@ namespace Pug.Schedula.Data.Schema
 				manifest.ReleasedSteps.ToDictionary( step => step.Step.Identity, StringComparer.Ordinal );
 			HashSet<string> unreleased = new( manifest.Steps.Select( step => step.Identity ).Except( released.Keys ),
 											StringComparer.Ordinal );
+
+			// The release being prepared, and the disagreements about it, reported together at the end. Only a
+			// release the manifest lists can be replaced in the lock; a locked release the manifest no longer
+			// lists is reported like any unknown release, with advice of its own below.
+			string preparing = PackageVersions.ReleaseBeingPrepared( packageVersion );
+			bool preparingListed = releases.Contains( preparing );
+			List<string> preparingChanges = new();
 
 			// The locked steps the manifest releases under the same release, in the lock's order; the
 			// order check compares them with the manifest's order.
@@ -98,20 +117,31 @@ namespace Pug.Schedula.Data.Schema
 			{
 				string where = $"line {entry.LineNumber}: {entry.Release} {entry.Identity}";
 
+				// A line of the release being prepared reports its disagreement as one of that release's
+				// changes; a line of any other release, as a problem of its own.
+				bool ofPreparing = preparingListed && entry.Release == preparing;
+				List<string> report = ofPreparing ? preparingChanges : problems;
+
 				if( !locked.Add( entry.Identity ) )
-					problems.Add( $"The lock lists step '{entry.Identity}' more than once ({where})." );
+					report.Add( $"The lock lists step '{entry.Identity}' more than once ({where})." );
 				else if( !releases.Contains( entry.Release ) )
 				{
 					// One problem per unknown release, not one per line.
 					if( unknownReleases.Add( entry.Release ) )
-						problems.Add( $"The lock holds release '{entry.Release}', which is not in the manifest ({where})." );
+						problems.Add( $"The lock holds release '{entry.Release}', which is not in the manifest ({where})." +
+									  ( entry.Release == preparing
+										  ? $" Release '{preparing}' is still being prepared (it is named after the package version being built, " +
+											$"{Shown( packageVersion )}): if the manifest dropped it on purpose, remove its lines from the lock."
+										  : string.Empty ) );
 				}
 				else if( !released.TryGetValue( entry.Identity, out (string Release, SchemaStep Step) step ) )
-					problems.Add( unreleased.Contains( entry.Identity )
+					report.Add( unreleased.Contains( entry.Identity )
 						? $"The locked step '{entry.Identity}' of release '{entry.Release}' is unreleased in the manifest ({where})."
 						: $"The locked step '{entry.Identity}' of release '{entry.Release}' is missing from the manifest ({where})." );
 				else if( step.Release != entry.Release )
 				{
+					// A step moved between two releases changes both, and at most one of them is the release
+					// being prepared, so the move is always a problem of its own.
 					accountedFor.Add( entry.Identity );
 					problems.Add( $"The locked step '{entry.Identity}' is under release '{entry.Release}' in the lock but under " +
 								  $"release '{step.Release}' in the manifest ({where})." );
@@ -128,8 +158,10 @@ namespace Pug.Schedula.Data.Schema
 								( "rollback", step.Step.Rollback, entry.Rollback )
 							} )
 						if( Hash( sql ) != hash )
-							problems.Add( $"The released step '{entry.Identity}' changed: its {kind} SQL no longer has the locked hash ({where}). " +
-										  "A released step must never change: write a new step in a new plan instead." );
+							report.Add( ofPreparing
+								? $"The step '{entry.Identity}' changed: its {kind} SQL no longer has the locked hash ({where})."
+								: $"The released step '{entry.Identity}' changed: its {kind} SQL no longer has the locked hash ({where}). " +
+								  "A released step must never change: write a new step in a new plan instead." );
 				}
 			}
 
@@ -139,8 +171,18 @@ namespace Pug.Schedula.Data.Schema
 			string[] expectedOrder = manifest.ReleasedSteps.Select( step => step.Step.Identity ).Where( matchedSet.Contains ).ToArray();
 
 			if( !matched.SequenceEqual( expectedOrder, StringComparer.Ordinal ) )
-				problems.Add( "The lock lists the released steps in another order than the manifest runs them, which is: " +
-							  string.Join( ", ", expectedOrder ) + "." );
+			{
+				// When the frozen releases' lines are in order once the lines of the release being prepared
+				// are left out, only the release being prepared is out of place, and replacing its lines puts
+				// it right; otherwise a frozen release's order changed.
+				bool Frozen( string identity ) => released[ identity ].Release != preparing;
+
+				if( preparingListed && matched.Where( Frozen ).SequenceEqual( expectedOrder.Where( Frozen ), StringComparer.Ordinal ) )
+					preparingChanges.Add( "The lock lists its steps in another order than the manifest runs them, or not after the releases before it." );
+				else
+					problems.Add( "The lock lists the released steps in another order than the manifest runs them, which is: " +
+								  string.Join( ", ", expectedOrder ) + "." );
+			}
 
 			// The released steps the lock does not account for, release by release.
 			foreach( SchemaRelease release in manifest.Releases )
@@ -151,7 +193,12 @@ namespace Pug.Schedula.Data.Schema
 				if( missing.Length == 0 )
 					continue;
 
-				if( missing.Length == steps.Length )
+				// The release being prepared, once it has lines in the lock, is replaced as a whole; until
+				// then it is a release not locked yet, whose lines are appended.
+				if( release.Name == preparing && entries.Any( entry => entry.Release == preparing ) )
+					foreach( (string Release, SchemaStep Step) step in missing )
+						preparingChanges.Add( $"The step '{step.Step.Identity}' is not in the lock." );
+				else if( missing.Length == steps.Length )
 					problems.Add( $"Release '{release.Name}' is not in the lock yet. Append these lines to the lock:\n" +
 								  string.Join( "\n", Lines( manifest, release.Name ) ) );
 				else
@@ -160,8 +207,18 @@ namespace Pug.Schedula.Data.Schema
 									  $"its line is:\n{Line( step.Release, step.Step )}" );
 			}
 
+			if( preparingChanges.Count > 0 )
+				problems.Add( $"Release '{preparing}' is still being prepared: it is named after the package version being built, " +
+							  $"{Shown( packageVersion )}, so its steps may change until that version is released. Its lines in the lock no " +
+							  "longer match the manifest:\n- " + string.Join( "\n- ", preparingChanges ) +
+							  $"\nIf the change is intended, replace the lines of release '{preparing}' in the lock with these lines, in this " +
+							  "order, after the lines of the releases before it:\n" + string.Join( "\n", Lines( manifest, preparing ) ) );
+
 			return problems;
 		}
+
+		// A package version as a message shows it: without its build metadata (the commit Source Link adds).
+		private static string Shown( string packageVersion ) => packageVersion.Split( '+' )[ 0 ];
 
 		private static string Line( string release, SchemaStep step ) =>
 			$"{release} {step.Identity} {Hash( step.Deploy )} {Hash( step.Verify )} {Hash( step.Rollback )}";

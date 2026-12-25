@@ -9,24 +9,32 @@ namespace Pug.Schedula.Data.Schema
 	// yet (allowed on a branch, refused by a release build). The manifest, not the resource names,
 	// decides the order the steps run in and their names. It holds no SQL of its own: each step's SQL is
 	// read eagerly, when the manifest is built, from the provider assembly's embedded resources
-	// Schema/<plan>/<step>.{deploy,verify,rollback}.sql, and each release's closing marker step takes its
-	// SQL from the provider's ISchemaReleaseMarker.
+	// Schema/plans/<plan>/<step>.{deploy,verify,rollback}.sql, and each release's closing marker step from
+	// Schema/releases/<release>/schema-release.{deploy,verify,rollback}.sql. The marker's files are frozen
+	// text like a plan's step: SchemaReleaseMarkerFiles writes them once, from the provider's
+	// ISchemaReleaseMarker, when the release is assigned, and the manifest never generates them, so a
+	// later change to that template cannot change a released marker (or its locked hashes). Of the
+	// ISchemaReleaseMarker, the manifest uses only the precondition, in Render, which is not a step.
 	//
 	// The manifest is validated as it is built, and every problem found is reported at once in one
 	// InvalidOperationException. A provider keeps its manifest in a static, since ApplicationData calls
 	// InitializeUpgradeScripts() from its constructor.
 	public sealed class SchemaManifest
 	{
-		// The name of the step generated at the end of each release, whose identity is
+		// The name of the marker step at the end of each release, whose identity is
 		// "<release>/schema-release". A release name is a semantic version and never kebab-case, so that
 		// identity cannot collide with a plan's step.
 		public const string ReleaseMarkerStep = "schema-release";
+
+		// The command that writes the marker files of every release lacking them, which the manifest's
+		// problem for a release without its files names.
+		internal const string ReleaseMarkersCommand = "dotnet run --project build/Pug.Schedula.SchemaFiles -- release-markers";
 
 		private static readonly Regex KebabCase = new( "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$", RegexOptions.CultureInvariant );
 
 		// A semantic version without build metadata (NuGet ignores it): the package version a release is
 		// named after. It holds no quote, so the release marker can write it into its SQL as a literal.
-		private static readonly Regex SemanticVersion = new(
+		internal static readonly Regex SemanticVersion = new(
 				@"^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$",
 				RegexOptions.CultureInvariant );
 
@@ -88,13 +96,14 @@ namespace Pug.Schedula.Data.Schema
 					steps.AddRange( LoadPlan( plan, readResource, earlierPlans, allPlans, unreleasedPlans, true, problems ) );
 
 				// The release's closing marker, after its plans: it records the release in the database. Its
-				// SQL is generated only for a valid name, which the SQL holds as a literal.
+				// files are looked for only under a valid name, which is also the folder they are in.
 				if( SemanticVersion.IsMatch( release.Name ) )
-					steps.Add( new SchemaStep(
-							release.Name, ReleaseMarkerStep,
-							releaseMarker.Deploy( release.Name, previousRelease ),
-							releaseMarker.Verify( release.Name ),
-							releaseMarker.Rollback( release.Name, previousRelease ) ) );
+				{
+					SchemaStep? marker = LoadReleaseMarker( release.Name, readResource, problems );
+
+					if( marker is not null )
+						steps.Add( marker );
+				}
 
 				releaseSteps.Add( steps );
 				previousRelease = release.Name;
@@ -164,8 +173,8 @@ namespace Pug.Schedula.Data.Schema
 		public string Render( string? afterRelease ) => Render( afterRelease, false );
 
 		// Render, with the unreleased plans appended after the releases when includeUnreleased is set: the
-		// tests apply today's schema this way before the first release. The header then says the file is
-		// for testing only.
+		// tests apply manifests holding unreleased plans this way. The header then says the file is for
+		// testing only.
 		internal string Render( string? afterRelease, bool includeUnreleased )
 		{
 			int first = 0;
@@ -354,19 +363,65 @@ namespace Pug.Schedula.Data.Schema
 			return steps;
 		}
 
-		// Reads one of a step's three resources, with its line endings normalized to LF, so the SQL a step
-		// holds is the same on every operating system, whatever the checkout did to the file.
+		// Loads a release's marker step from its three resources, adding what is wrong to problems. A
+		// release lacking any of them is one problem, naming the missing resources and the command that
+		// writes them; null then, as when the deploy is empty.
+		private static SchemaStep? LoadReleaseMarker( string release, Func<string, string?> readResource, List<string> problems )
+		{
+			string identity = $"{release}/{ReleaseMarkerStep}";
+			string?[] texts = StepKinds.Select( kind => ReadResourceText( ReleaseMarkerResource( release, kind ), readResource ) ).ToArray();
+			string[] missing = StepKinds.Where( ( _, index ) => texts[ index ] is null )
+										.Select( kind => $"'{ReleaseMarkerResource( release, kind )}'" )
+										.ToArray();
+
+			if( missing.Length > 0 )
+			{
+				problems.Add( $"Release '{release}' lacks its marker files: the provider embeds no resource {string.Join( ", ", missing )}. " +
+							  $"Write them with '{ReleaseMarkersCommand}', which writes the marker files of every release " +
+							  "lacking them from the provider's release marker template and never overwrites a file, then build again." );
+
+				return null;
+			}
+
+			if( string.IsNullOrWhiteSpace( texts[ 0 ] ) )
+			{
+				problems.Add( $"Step '{identity}' has an empty deploy script." );
+
+				return null;
+			}
+
+			return new SchemaStep( release, ReleaseMarkerStep, texts[ 0 ]!, texts[ 1 ]!, texts[ 2 ]! );
+		}
+
+		// A step's three resources, in the order a step holds them.
+		internal static readonly string[] StepKinds = { "deploy", "verify", "rollback" };
+
+		// The logical name of one of a plan's step's resources: its path in the provider project too.
+		internal static string PlanStepResource( string plan, string step, string kind ) =>
+			$"Schema/plans/{plan}/{step}.{kind}.sql";
+
+		// The logical name of one of a release's marker resources: its path in the provider project too,
+		// where SchemaReleaseMarkerFiles writes it.
+		internal static string ReleaseMarkerResource( string release, string kind ) =>
+			$"Schema/releases/{release}/{ReleaseMarkerStep}.{kind}.sql";
+
+		// Reads one of a plan's step's three resources, adding a problem when there is none.
 		private static string? ReadStepResource( string plan, string step, string kind,
 												Func<string, string?> readResource, List<string> problems )
 		{
-			string resource = $"Schema/{plan}/{step}.{kind}.sql";
-			string? text = readResource( resource );
+			string resource = PlanStepResource( plan, step, kind );
+			string? text = ReadResourceText( resource, readResource );
 
 			if( text is null )
 				problems.Add( $"Step '{plan}/{step}' has no embedded resource '{resource}'." );
 
-			return text?.Replace( "\r\n", "\n" );
+			return text;
 		}
+
+		// A resource's text with its line endings normalized to LF, so the SQL a step holds is the same on
+		// every operating system, whatever the checkout did to the file; null when there is none.
+		private static string? ReadResourceText( string resource, Func<string, string?> readResource ) =>
+			readResource( resource )?.Replace( "\r\n", "\n" );
 
 		private static string? ReadResource( Assembly assembly, string resource )
 		{

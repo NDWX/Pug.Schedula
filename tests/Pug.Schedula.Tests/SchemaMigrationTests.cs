@@ -61,7 +61,8 @@ public abstract class SchemaMigrationTests
 	protected abstract string JournalTable { get; }
 
 	// The provider's store. With releases, its sessions report them in place of the provider manifest's
-	// releases (DapperData's test seam); without, they report the manifest's: today, none.
+	// releases (DapperData's test seam; an empty list stands for a package with no release); without,
+	// they report the manifest's: today, 0.1.0.
 	protected abstract IApplicationData<IDataSession> Store( string connectionString, IReadOnlyList<string>? releases = null );
 
 	private SchemaManifest Manifest => SchemaManifestTests.Manifest( Provider );
@@ -90,9 +91,11 @@ public abstract class SchemaMigrationTests
 		Assert.Equal( expected, applied );
 		Assert.Equal( expected, await ReadJournalAsync( connectionString ) );
 
-		// Each step's verify passes on the migrated database.
-		foreach( SchemaStep step in Manifest.Steps )
+		// Each plan's step created its table, and the release's marker step recorded the release.
+		foreach( SchemaStep step in Manifest.Steps.Where( step => Manifest.Releases.All( release => release.Name != step.Plan ) ) )
 			Assert.True( await TableExistsAsync( connectionString, CreatedTable( step ) ), $"{step.Identity} created no table." );
+
+		Assert.Equal( Manifest.CurrentRelease, await ReadReleaseAsync( Store( connectionString ) ) );
 	} );
 
 	[Fact]
@@ -113,12 +116,12 @@ public abstract class SchemaMigrationTests
 	{
 		Dictionary<string, string> resources = new()
 		{
-			[ "Schema/p/first.deploy.sql" ] = "create table firstTable( c integer );\n",
-			[ "Schema/p/first.verify.sql" ] = SelectNothingFrom( "firstTable" ),
-			[ "Schema/p/first.rollback.sql" ] = "drop table firstTable;\n",
-			[ "Schema/p/second.deploy.sql" ] = "create table secondTable( c integer );\n",
-			[ "Schema/p/second.verify.sql" ] = FailingVerify,
-			[ "Schema/p/second.rollback.sql" ] = "drop table secondTable;\n"
+			[ "Schema/plans/p/first.deploy.sql" ] = "create table firstTable( c integer );\n",
+			[ "Schema/plans/p/first.verify.sql" ] = SelectNothingFrom( "firstTable" ),
+			[ "Schema/plans/p/first.rollback.sql" ] = "drop table firstTable;\n",
+			[ "Schema/plans/p/second.deploy.sql" ] = "create table secondTable( c integer );\n",
+			[ "Schema/plans/p/second.verify.sql" ] = FailingVerify,
+			[ "Schema/plans/p/second.rollback.sql" ] = "drop table secondTable;\n"
 		};
 
 		SchemaManifest manifest = Build( resources, Array.Empty<SchemaRelease>(),
@@ -184,28 +187,36 @@ public abstract class SchemaMigrationTests
 
 	private static readonly string[] AtSecond = { "0.1.0", "0.2.0" };
 
-	// The manifest of a package with releases: today's plans released as 0.1.0 and, from two releases on,
-	// a release 0.2.0 that adds one table. Each release closes with the provider's marker step, which
-	// records the release in the schedulingSchema table, so the check meets real releases before the first
-	// one ships.
+	// The release list of a package with no release, as before 0.1.0 shipped.
+	private static readonly string[] NoRelease = Array.Empty<string>();
+
+	// The manifest of a package with releases: today's release 0.1.0 and, from two releases on, a release
+	// 0.2.0 that adds one table. Each release closes with the provider's marker step, which records the
+	// release in the schedulingSchema table (0.1.0's from its frozen files, 0.2.0's written from the
+	// provider's template by the Build helper), so the check meets a later release before one ships.
 	private SchemaManifest Released( int releases )
 	{
 		Func<string, string?> resources = ProviderResources( Provider, new Dictionary<string, string>
 		{
-			[ "Schema/extra/extra-table.deploy.sql" ] = "create table extraTable( c integer );\n",
-			[ "Schema/extra/extra-table.verify.sql" ] = SelectNothingFrom( "extraTable" ),
-			[ "Schema/extra/extra-table.rollback.sql" ] = "drop table extraTable;\n"
+			[ "Schema/plans/extra/extra-table.deploy.sql" ] = "create table extraTable( c integer );\n",
+			[ "Schema/plans/extra/extra-table.verify.sql" ] = SelectNothingFrom( "extraTable" ),
+			[ "Schema/plans/extra/extra-table.rollback.sql" ] = "drop table extraTable;\n"
 		} );
 
 		SchemaRelease[] all =
 		{
-			new( "0.1.0", Manifest.Unreleased ),
+			new( "0.1.0", Manifest.Releases[ 0 ].Plans ),
 			new( "0.2.0", new[] { Plan( "extra", Array.Empty<string>(), "extra-table" ) } )
 		};
 
-		return new SchemaManifest( resources, "test store", all.Take( releases ).ToArray(), Array.Empty<SchemaPlan>(),
-									ReleaseMarker( Provider ) );
+		return Build( resources, all.Take( releases ).ToArray(), Array.Empty<SchemaPlan>(), ReleaseMarker( Provider ) );
 	}
+
+	// The manifest of a package before its first release: today's plans, every one unreleased, so no
+	// release marker step runs. It creates the schedulingSchema table and writes no row in it.
+	private SchemaManifest Unreleased() =>
+		new( ProviderResources( Provider, new Dictionary<string, string>() ), "test store", Array.Empty<SchemaRelease>(),
+			Manifest.Releases.SelectMany( release => release.Plans ).ToArray(), ReleaseMarker( Provider ) );
 
 	// A hosted service that records whether the host started it.
 	private sealed class StartRecorder : IHostedService
@@ -269,6 +280,18 @@ public abstract class SchemaMigrationTests
 	private static async Task<string?> ReadReleaseAsync( IApplicationData<IDataSession> store ) =>
 		await store.ReadAsync( ( session, _ ) => ( (IScheduleStoreSchemaSession)session ).GetSchemaReleaseAsync(), context: 0 );
 
+	// Today's package on a database its own migration created: the database records 0.1.0, the release
+	// the package needs.
+	[Fact]
+	public Task TodaysHostStartsOnADatabaseItsMigrationCreated() => WithDatabaseAsync( async connectionString =>
+	{
+		Migrate( connectionString );
+		StartRecorder earlier = new();
+
+		Assert.Null( await StartHostAsync( Store( connectionString ), earlier ) );
+		Assert.True( earlier.Started );
+	} );
+
 	[Fact]
 	public Task TheHostStartsOnADatabaseAtTheReleaseItNeeds() => WithDatabaseAsync( async connectionString =>
 	{
@@ -302,12 +325,12 @@ public abstract class SchemaMigrationTests
 				"release is 0.1.0): a newer host migrated it. Upgrade this host's Pug.Schedula packages before starting it." );
 	} );
 
-	// Migrated with today's manifest, whose plans are all unreleased: the schedulingSchema table exists
-	// but no release marker wrote its row.
+	// Migrated with today's plans unreleased, as by a package before the first release: the
+	// schedulingSchema table exists but no release marker wrote its row.
 	[Fact]
 	public Task ADatabaseRecordingNoReleaseIsBehindAHostThatNeedsOne() => WithDatabaseAsync( async connectionString =>
 	{
-		Migrate( connectionString );
+		Migrate( connectionString, Unreleased() );
 
 		Assert.True( await TableExistsAsync( connectionString, "schedulingSchema" ) );
 		Assert.Null( await ReadReleaseAsync( Store( connectionString ) ) );
@@ -328,36 +351,37 @@ public abstract class SchemaMigrationTests
 		"The scheduling database records no schema release: it was never migrated, or only with schema plans that no " +
 		"release has shipped. This host needs release 0.2.0. " + MigrateAdvice;
 
-	// Today's package has no release: there is nothing to check a database against, so a database migrated
-	// with today's plans starts, and so does one never migrated (it fails at its first query instead).
+	// A package with no release (as before 0.1.0 shipped) has nothing to check a database against, so a
+	// database migrated with its unreleased plans starts, and so does one never migrated (it fails at its
+	// first query instead).
 	[Fact]
 	public Task BeforeTheFirstReleaseADatabaseRecordingNoReleaseStarts() => WithDatabaseAsync( async connectionString =>
 	{
-		Assert.Empty( await Store( connectionString ).ReadAsync(
+		Assert.Empty( await Store( connectionString, NoRelease ).ReadAsync(
 						( session, _ ) => Task.FromResult( ( (IScheduleStoreSchemaSession)session ).SchemaReleases ), context: 0 ) );
 
 		StartRecorder neverMigrated = new();
 
-		Assert.Null( await StartHostAsync( Store( connectionString ), neverMigrated ) );
+		Assert.Null( await StartHostAsync( Store( connectionString, NoRelease ), neverMigrated ) );
 		Assert.True( neverMigrated.Started );
 
-		Migrate( connectionString );
+		Migrate( connectionString, Unreleased() );
 
 		StartRecorder migrated = new();
 
-		Assert.Null( await StartHostAsync( Store( connectionString ), migrated ) );
+		Assert.Null( await StartHostAsync( Store( connectionString, NoRelease ), migrated ) );
 		Assert.True( migrated.Started );
 	} );
 
-	// Before the package's first release, a database that records any release was migrated by a newer
-	// package.
+	// For a package with no release (as before 0.1.0 shipped), a database that records any release was
+	// migrated by a newer package.
 	[Fact]
 	public Task BeforeTheFirstReleaseADatabaseRecordingAReleaseIsAhead() => WithDatabaseAsync( async connectionString =>
 	{
 		Migrate( connectionString, Released( 1 ) );
 
 		await AssertTheStartFailsAsync(
-				Store( connectionString ),
+				Store( connectionString, NoRelease ),
 				"The scheduling database is at schema release 0.1.0, which this host's package does not know (it has no " +
 				"release yet): a newer host migrated it. Upgrade this host's Pug.Schedula packages before starting it." );
 	} );
@@ -557,13 +581,8 @@ public class PostgresSchemaMigrationTests : SchemaMigrationTests
 						$"select scriptname from {PostgresMigration.JournalTable} order by schemaversionsid;" ) ).ToArray();
 	}
 
-	// Table names are unquoted, so to_regclass folds them to lower case as the DDL did.
-	protected override async Task<bool> TableExistsAsync( string connectionString, string table )
-	{
-		await using NpgsqlConnection connection = new( connectionString );
-
-		return await connection.ExecuteScalarAsync<bool>( "select to_regclass( @table ) is not null;", new { table } );
-	}
+	protected override Task<bool> TableExistsAsync( string connectionString, string table ) =>
+		PostgresTestServer.TableExistsAsync( connectionString, table );
 
 	protected override async Task ExecuteAsync( string connectionString, string sql )
 	{
@@ -722,12 +741,12 @@ public class PostgresSchemaMigrationTests : SchemaMigrationTests
 	{
 		Dictionary<string, string> resources = new()
 		{
-			[ "Schema/p/first.deploy.sql" ] = "create table firstTable( c integer );\n",
-			[ "Schema/p/first.verify.sql" ] = SelectNothingFrom( "firstTable" ),
-			[ "Schema/p/first.rollback.sql" ] = "drop table firstTable;\n",
-			[ "Schema/p/second.deploy.sql" ] = secondDeploy,
-			[ "Schema/p/second.verify.sql" ] = secondVerify,
-			[ "Schema/p/second.rollback.sql" ] = "select 1;\n"
+			[ "Schema/plans/p/first.deploy.sql" ] = "create table firstTable( c integer );\n",
+			[ "Schema/plans/p/first.verify.sql" ] = SelectNothingFrom( "firstTable" ),
+			[ "Schema/plans/p/first.rollback.sql" ] = "drop table firstTable;\n",
+			[ "Schema/plans/p/second.deploy.sql" ] = secondDeploy,
+			[ "Schema/plans/p/second.verify.sql" ] = secondVerify,
+			[ "Schema/plans/p/second.rollback.sql" ] = "select 1;\n"
 		};
 
 		SchemaManifest first = Build( resources, Array.Empty<SchemaRelease>(), new[] { Plan( "p", Array.Empty<string>(), "first" ) } );
@@ -762,9 +781,9 @@ public class PostgresSchemaMigrationTests : SchemaMigrationTests
 	{
 		Migrate( connectionString, Build( new Dictionary<string, string>
 		{
-			[ "Schema/p/first.deploy.sql" ] = "create table firstTable( c integer );\n",
-			[ "Schema/p/first.verify.sql" ] = SelectNothingFrom( "firstTable" ),
-			[ "Schema/p/first.rollback.sql" ] = "drop table firstTable;\n"
+			[ "Schema/plans/p/first.deploy.sql" ] = "create table firstTable( c integer );\n",
+			[ "Schema/plans/p/first.verify.sql" ] = SelectNothingFrom( "firstTable" ),
+			[ "Schema/plans/p/first.rollback.sql" ] = "drop table firstTable;\n"
 		}, Array.Empty<SchemaRelease>(), new[] { Plan( "p", Array.Empty<string>(), "first" ) } ) );
 
 		await using NpgsqlConnection holder = new( connectionString );
